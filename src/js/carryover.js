@@ -159,6 +159,34 @@
     return out;
   }
 
+  var SUPPORTED_AI_ENGINES = [
+    "hermes",
+    "lmstudio",
+    "opencode",
+    "deepseek",
+    "gemini",
+    "openrouter",
+    "ollama",
+    "claude_cli",
+    "claude_mcp"
+  ];
+  var AI_FEATURE_KEYS = ["edu", "risk", "batch", "assistant", "periodic_ai"];
+
+  function normalizeFeatureEngines(raw) {
+    var src = raw && typeof raw === "object" ? raw : {};
+    var out = {};
+    AI_FEATURE_KEYS.forEach(function (fk) {
+      var val = src[fk];
+      if (typeof val === "string") {
+        var trimmed = val.trim();
+        if (trimmed && SUPPORTED_AI_ENGINES.indexOf(trimmed) !== -1) {
+          out[fk] = trimmed;
+        }
+      }
+    });
+    return out;
+  }
+
   function normalizeAiSettings(raw) {
     var a = raw && typeof raw === "object" ? raw : {};
     var srcEps = a.endpoints && typeof a.endpoints === "object" ? a.endpoints : {};
@@ -176,7 +204,28 @@
       hermesEndpoint: typeof a.hermesEndpoint === "string" && a.hermesEndpoint.trim()
         ? a.hermesEndpoint
         : "http://127.0.0.1:7860/api/generate",
-      endpoints: endpoints
+      endpoints: endpoints,
+      featureEngines: normalizeFeatureEngines(a.featureEngines)
+    };
+  }
+
+  function resolveAiEngine(settings, feature) {
+    var norm = createDefaultSettings(settings);
+    var ai = norm.ai || {};
+    var fe = ai.featureEngines || {};
+    var baseEngine = (typeof ai.engine === "string" && ai.engine.trim()) ? ai.engine.trim() : "hermes";
+    var picked = (feature && typeof fe[feature] === "string" && SUPPORTED_AI_ENGINES.indexOf(fe[feature]) !== -1)
+      ? fe[feature]
+      : "";
+    var engine = picked || baseEngine || "hermes";
+    var ep = (ai.endpoints && ai.endpoints[engine]) || {};
+    return {
+      engine: engine,
+      endpoint: ai.hermesEndpoint || "",
+      baseUrl: ep.baseUrl || "",
+      model: ep.model || "",
+      isOverride: Boolean(picked),
+      defaultEngine: baseEngine
     };
   }
 
@@ -322,6 +371,13 @@
       : 0;
     var carriedZeroPrev = prevPatrol ? prevZeroPrev + prevZeroToday : 0;
 
+    var prevWeek = prev && typeof prev.date === "string" ? weekStartKey(prev.date) : "";
+    var targetWeek = weekStartKey(targetDate);
+    var sameWeek = Boolean(prevWeek && targetWeek && prevWeek === targetWeek);
+    var prevWeeklyFocus = prevPatrol && typeof prevPatrol.weeklyFocus === "string" ? prevPatrol.weeklyFocus : "";
+    var carriedWeeklyFocus = sameWeek ? prevWeeklyFocus : "";
+    var carriedWeeklyFocusPrev = !sameWeek && prevWeeklyFocus ? prevWeeklyFocus : "";
+
     return {
       schemaVersion: 1,
       date: targetDate,
@@ -364,7 +420,8 @@
       },
       patrol: {
         weather: "맑음",
-        weeklyFocus: prevPatrol && typeof prevPatrol.weeklyFocus === "string" ? prevPatrol.weeklyFocus : "",
+        weeklyFocus: carriedWeeklyFocus,
+        weeklyFocusPrev: carriedWeeklyFocusPrev,
         eduEvents: prevPatrol && Array.isArray(prevPatrol.eduEvents) && prevPatrol.eduEvents.length === 2
           ? prevPatrol.eduEvents.slice()
           : DEFAULT_EDU_EVENTS.slice(),
@@ -381,18 +438,36 @@
         checks: makeDefaultCraneChecks(),
         actionNotes: ""
       },
-      tbmLog: {
-        companyWorkType: prevEdu && typeof prevEdu.workType === "string" ? prevEdu.workType : "",
-        workSection: "",
-        riskRows: [
-          Object.assign({}, DEFAULT_RISK_ROW),
-          { item: "", hazard: "", type: "", level: "", measure: "" },
-          { item: "", hazard: "", type: "", level: "", measure: "" },
-          { item: "", hazard: "", type: "", level: "", measure: "" }
-        ],
-        workers: makeDefaultTbmWorkers(),
-        opinion: ""
-      },
+      tbmLog: (function () {
+        var prevTbm = prev && prev.tbmLog && typeof prev.tbmLog === "object" ? prev.tbmLog : null;
+        var tbmObj = {
+          companyWorkType: prevEdu && typeof prevEdu.workType === "string" ? prevEdu.workType : "",
+          workSection: "",
+          riskRows: [
+            Object.assign({}, DEFAULT_RISK_ROW),
+            { item: "", hazard: "", type: "", level: "", measure: "" },
+            { item: "", hazard: "", type: "", level: "", measure: "" },
+            { item: "", hazard: "", type: "", level: "", measure: "" }
+          ],
+          workers: makeDefaultTbmWorkers(),
+          opinion: ""
+        };
+        if (prevTbm && typeof prevTbm === "object") {
+          if (prevTbm.bottomMode === "safetyEdu" || prevTbm.bottomMode === "opinion") {
+            tbmObj.bottomMode = prevTbm.bottomMode;
+          }
+          var sr = Number(prevTbm.signRows);
+          if (Number.isInteger(sr) && sr >= 10 && sr <= 15) {
+            tbmObj.signRows = sr;
+          }
+          if (prevTbm.safetyEdu && prevTbm.safetyEdu.labels && typeof prevTbm.safetyEdu.labels === "object") {
+            try {
+              tbmObj.safetyEdu = { labels: JSON.parse(JSON.stringify(prevTbm.safetyEdu.labels)) };
+            } catch (_) {}
+          }
+        }
+        return tbmObj;
+      })(),
       siteContext: {
         dailyReportText: "",
         workEquipmentMemo: prevSiteCtx && typeof prevSiteCtx.workEquipmentMemo === "string"
@@ -401,6 +476,75 @@
         aiNote: ""
       }
     };
+  }
+
+  function fillMissingDaySections(day, template) {
+    var target = (day && typeof day === "object") ? day : {};
+    var tpl = (template && typeof template === "object") ? template : {};
+    var filled = [];
+
+    var keys = Object.keys(tpl);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (k === "date" || k === "schemaVersion" || k === "carriedFrom") continue;
+      if (!tpl[k] || typeof tpl[k] !== "object" || Array.isArray(tpl[k])) continue;
+
+      var val = target[k];
+      if (val === undefined || val === null || typeof val !== "object" || Array.isArray(val)) {
+        try {
+          target[k] = JSON.parse(JSON.stringify(tpl[k]));
+        } catch (_) {
+          target[k] = Object.assign({}, tpl[k]);
+        }
+        filled.push(k);
+      }
+    }
+
+    return { day: target, filled: filled };
+  }
+
+  function clampSignRows(val) {
+    var n = Number(val);
+    if (!Number.isInteger(n)) return 15;
+    if (n < 10) return 10;
+    if (n > 15) return 15;
+    return n;
+  }
+
+  function countHiddenTbmWorkers(workers, signRows) {
+    var list = Array.isArray(workers) ? workers : [];
+    var n = clampSignRows(signRows);
+    var hidden = 0;
+    for (var i = 0; i < list.length; i++) {
+      var isLeftHidden = i >= n && i < 15;
+      var isRightHidden = i >= 15 + n;
+      if (!isLeftHidden && !isRightHidden) continue;
+      var w = list[i];
+      if (!w || typeof w !== "object") continue;
+      if (String(w.name || "").trim() || String(w.role || "").trim()) {
+        hidden += 1;
+      }
+    }
+    return hidden;
+  }
+
+  function weekStartKey(dateStr) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || "")) return "";
+    var parts = dateStr.split("-");
+    var y = Number(parts[0]);
+    var m = Number(parts[1]);
+    var d = Number(parts[2]);
+    var dt = new Date(Date.UTC(y, m - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+      return "";
+    }
+    var dayOfWeek = dt.getUTCDay();
+    var diffToMon = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+    dt.setUTCDate(dt.getUTCDate() + diffToMon);
+    var wy = dt.getUTCFullYear();
+    var wm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+    var wd = String(dt.getUTCDate()).padStart(2, "0");
+    return wy + "-" + wm + "-" + wd;
   }
 
   return {
@@ -412,9 +556,16 @@
     makeDefaultPatrolChecks: makeDefaultPatrolChecks,
     makeDefaultCraneChecks: makeDefaultCraneChecks,
     makeDefaultTbmWorkers: makeDefaultTbmWorkers,
+    clampSignRows: clampSignRows,
+    countHiddenTbmWorkers: countHiddenTbmWorkers,
     createDefaultSettings: createDefaultSettings,
+    SUPPORTED_AI_ENGINES: SUPPORTED_AI_ENGINES,
+    AI_FEATURE_KEYS: AI_FEATURE_KEYS,
+    resolveAiEngine: resolveAiEngine,
     normalizePrintDocs: normalizePrintDocs,
     findNearestPreviousDate: findNearestPreviousDate,
-    buildDayFromCarryover: buildDayFromCarryover
+    weekStartKey: weekStartKey,
+    buildDayFromCarryover: buildDayFromCarryover,
+    fillMissingDaySections: fillMissingDaySections
   };
 });

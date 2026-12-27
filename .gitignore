@@ -25,3 +25,6 @@ _verify/
 *.pdf
 *.xlsm
 *.xlsx
+
+# CDP 검증용 임시 브라우저 프로필
+.cdp_tmp_*/

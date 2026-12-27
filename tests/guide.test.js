@@ -25,13 +25,54 @@ function runTests() {
   const mdCounts = countMdItems(mdText);
   const secCount = guide.GUIDE_SECTIONS.length;
   const subCount = guide.GUIDE_SECTIONS.reduce((acc, s) => acc + (s.subsections ? s.subsections.length : 0), 0);
-  const qaCount = guide.GUIDE_SECTIONS[5].blocks.filter((b) => b.type === "qa").length;
+  const qaCount = guide.GUIDE_SECTIONS.reduce((acc, s) => {
+    const topQa = (s.blocks || []).filter((b) => b.type === "qa").length;
+    const subQa = (s.subsections || []).reduce(
+      (a2, sub) => a2 + (sub.blocks || []).filter((b) => b.type === "qa").length,
+      0
+    );
+    return acc + topQa + subQa;
+  }, 0);
   const engineRows = guide.GUIDE_SECTIONS[3].subsections[1].blocks.find((b) => b.type === "table").rows.length;
 
   assert.strictEqual(secCount, mdCounts.h2, "h2 section count mismatch");
   assert.strictEqual(subCount, mdCounts.h3, "h3 subsection count mismatch");
   assert.strictEqual(qaCount, mdCounts.qa, "FAQ count mismatch");
   assert.strictEqual(engineRows, mdCounts.tableRows, "engine table row count mismatch");
+
+  // 2-1. 섹션 ID 중복 없음 및 7장(주기별 서류) 존재 확인
+  const ids = guide.GUIDE_SECTIONS.map((s) => s.id);
+  assert.strictEqual(new Set(ids).size, ids.length, "duplicate section id");
+  assert.ok(ids.includes("sec-7"), "sec-7 must exist");
+
+  // 2-2. render() 단위 호출 확인 (mock DOM)
+  function makeMockEl(tag) {
+    return {
+      tagName: String(tag || "").toUpperCase(),
+      className: "",
+      id: "",
+      type: "",
+      textContent: "",
+      children: [],
+      attrs: {},
+      setAttribute(k, v) { this.attrs[k] = v; },
+      addEventListener() {},
+      appendChild(c) { this.children.push(c); return c; },
+      removeChild(c) {
+        const i = this.children.indexOf(c);
+        if (i >= 0) this.children.splice(i, 1);
+      },
+      get firstChild() { return this.children[0] || null; }
+    };
+  }
+  global.document = {
+    createTextNode: (t) => ({ nodeType: 3, textContent: t }),
+    createElement: (tag) => makeMockEl(tag)
+  };
+  const container = makeMockEl("div");
+  guide.render(container);
+  delete global.document;
+  assert.strictEqual(container.children.length, 1, "guide.render must append layout");
 
   // 3. XSS 안전 변환 테스트 (mock DOM)
   const nodes = [];

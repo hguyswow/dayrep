@@ -1,9 +1,18 @@
 (function (root) {
   "use strict";
 
-  var MIN_ROWS = 4;
+  var MIN_ROWS = 2;
 
   function getAiConfig(settings) {
+    if (root.DayrepCarryover && typeof root.DayrepCarryover.resolveAiEngine === "function") {
+      var resolved = root.DayrepCarryover.resolveAiEngine(settings, "batch");
+      return {
+        engine: resolved.engine,
+        endpoint: resolved.endpoint || "http://127.0.0.1:8642/v1/chat/completions",
+        baseUrl: resolved.baseUrl || "",
+        model: resolved.model || ""
+      };
+    }
     var ai = (settings && settings.ai) || {};
     var engine = ai.engine || "hermes";
     var ep = (ai.endpoints && ai.endpoints[engine]) || {};

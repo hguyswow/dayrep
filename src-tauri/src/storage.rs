@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -326,6 +326,64 @@ pub fn load_day(data_dir: &Path, date: &str) -> Result<Value, String> {
     )
 }
 
+/// 기존 data.json 을 덮어쓰기 직전 최대 3세대(.bak1~.bak3)로 백업 회전 (best-effort)
+fn rotate_day_backups(day_dir: &Path, new_bytes: &[u8], min_interval_secs: u64) {
+    let data_path = day_dir.join("data.json");
+    let existing_bytes = match fs::read(&data_path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            eprintln!("[DR-51] 기존 data.json 읽기 실패 (백업 건너뜀): {}", e);
+            return;
+        }
+    };
+
+    if existing_bytes == new_bytes {
+        return;
+    }
+
+    let significant_shrink =
+        !existing_bytes.is_empty() && new_bytes.len() * 2 < existing_bytes.len();
+
+    let bak1 = day_dir.join("data.json.bak1");
+    let bak2 = day_dir.join("data.json.bak2");
+    let bak3 = day_dir.join("data.json.bak3");
+
+    if !significant_shrink && min_interval_secs > 0 {
+        if let Ok(meta) = fs::metadata(&bak1) {
+            if let Ok(modified) = meta.modified() {
+                if let Ok(elapsed) = modified.elapsed() {
+                    if elapsed.as_secs() < min_interval_secs {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    if bak3.exists() {
+        if let Err(e) = fs::remove_file(&bak3) {
+            eprintln!("[DR-51] data.json.bak3 삭제 실패: {}", e);
+            return;
+        }
+    }
+    if bak2.exists() {
+        if let Err(e) = fs::rename(&bak2, &bak3) {
+            eprintln!("[DR-51] bak2 -> bak3 이동 실패: {}", e);
+            return;
+        }
+    }
+    if bak1.exists() {
+        if let Err(e) = fs::rename(&bak1, &bak2) {
+            eprintln!("[DR-51] bak1 -> bak2 이동 실패: {}", e);
+            return;
+        }
+    }
+    if let Err(e) = fs::copy(&data_path, &bak1) {
+        eprintln!("[DR-51] data.json -> bak1 복사 실패: {}", e);
+    }
+}
+
 pub fn save_day(data_dir: &Path, date: &str, mut data: Value) -> Result<(), String> {
     let dir = day_dir(data_dir, date)?;
     let map = data
@@ -335,7 +393,10 @@ pub fn save_day(data_dir: &Path, date: &str, mut data: Value) -> Result<(), Stri
         map.insert("schemaVersion".to_string(), json!(SCHEMA_VERSION));
     }
     map.insert("date".to_string(), json!(date));
-    atomic_write_json(&dir.join("data.json"), &data)
+    let text = serde_json::to_string_pretty(&data)
+        .map_err(|e| format!("JSON 직렬화 실패: {}", e))?;
+    rotate_day_backups(&dir, text.as_bytes(), 600);
+    atomic_write_bytes(&dir.join("data.json"), text.as_bytes())
 }
 
 fn count_slot_photos(photos_path: &Path) -> usize {
@@ -626,6 +687,143 @@ pub fn export_pdf(data_dir: &Path, date: &str, html: &str) -> Result<String, Str
     }
 
     fs::rename(&tmp_pdf, &target_pdf).map_err(|e| {
+        let _ = fs::remove_file(&tmp_pdf);
+        format!("PDF 저장 교체 실패: {}", e)
+    })?;
+
+    Ok(target_pdf.to_string_lossy().to_string())
+}
+
+pub fn tail_stderr_sanitized(raw: &str, max_chars: usize) -> String {
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.contains("file:///"))
+        .collect();
+    let start = lines.len().saturating_sub(4);
+    let joined = lines[start..].join(" | ");
+    let chars: Vec<char> = joined.chars().collect();
+    if chars.len() <= max_chars {
+        joined
+    } else {
+        chars[chars.len() - max_chars..].iter().collect()
+    }
+}
+
+pub fn wait_for_pdf_file(path: &Path, max_wait: Duration, step: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        if path.is_file() {
+            if let Ok(meta) = fs::metadata(path) {
+                if meta.len() > 0 {
+                    return true;
+                }
+            }
+        }
+        if start.elapsed() >= max_wait {
+            return false;
+        }
+        std::thread::sleep(step);
+    }
+}
+
+pub fn render_html_to_pdf(work_dir: &Path, target_pdf: &Path, html: &str) -> Result<String, String> {
+    let msedge = find_msedge()
+        .ok_or_else(|| "Microsoft Edge를 찾을 수 없습니다. 시스템 인쇄를 이용해 주세요.".to_string())?;
+
+    fs::create_dir_all(work_dir)
+        .map_err(|e| format!("작업 폴더 생성 실패 ({}): {}", work_dir.display(), e))?;
+    if let Some(parent) = target_pdf.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("출력 폴더 생성 실패 ({}): {}", parent.display(), e))?;
+    }
+
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    let tmp_html = work_dir.join(format!(".tmp_sc_print_{}_{}.html", nanos, seq));
+    let tmp_pdf = work_dir.join(format!(".tmp_sc_out_{}_{}.pdf", nanos, seq));
+    let tmp_err = work_dir.join(format!(".tmp_sc_err_{}_{}.log", nanos, seq));
+    let tmp_profile = std::env::temp_dir().join(format!("dayrep_sc_edge_{}_{}", nanos, seq));
+
+    atomic_write_bytes(&tmp_html, html.as_bytes())?;
+
+    let html_url = format!(
+        "file:///{}",
+        tmp_html.to_string_lossy().replace('\\', "/")
+    );
+
+    let mut cmd = Command::new(&msedge);
+    cmd.arg("--headless")
+        .arg("--disable-gpu")
+        .arg(format!("--user-data-dir={}", tmp_profile.display()))
+        .arg("--no-pdf-header-footer")
+        .arg(format!("--print-to-pdf={}", tmp_pdf.display()))
+        .arg(&html_url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    if let Ok(err_file) = File::create(&tmp_err) {
+        cmd.stderr(Stdio::from(err_file));
+    } else {
+        cmd.stderr(Stdio::null());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+
+    let mut child = cmd.spawn().map_err(|e| {
+        let _ = fs::remove_file(&tmp_html);
+        let _ = fs::remove_file(&tmp_err);
+        let _ = fs::remove_dir_all(&tmp_profile);
+        format!("Edge 실행 실패: {}", e)
+    })?;
+
+    let start = Instant::now();
+    let timeout = Duration::from_secs(30);
+    let wait_res = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err("PDF 생성 시간이 30초를 초과했습니다.".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => break Err(format!("Edge 상태 확인 실패: {}", e)),
+        }
+    };
+
+    let _ = fs::remove_file(&tmp_html);
+    let _ = fs::remove_dir_all(&tmp_profile);
+
+    let err_tail = fs::read_to_string(&tmp_err)
+        .map(|s| tail_stderr_sanitized(&s, 300))
+        .unwrap_or_default();
+    let _ = fs::remove_file(&tmp_err);
+
+    let status = wait_res?;
+    let ready = status.success()
+        && wait_for_pdf_file(&tmp_pdf, Duration::from_secs(3), Duration::from_millis(200));
+    if !ready {
+        let _ = fs::remove_file(&tmp_pdf);
+        if err_tail.is_empty() {
+            return Err(format!("Edge PDF 출력 실패 (종료 코드: {:?})", status.code()));
+        }
+        return Err(format!(
+            "Edge PDF 출력 실패 (종료 코드: {:?}) [{}]",
+            status.code(),
+            err_tail
+        ));
+    }
+
+    fs::rename(&tmp_pdf, target_pdf).map_err(|e| {
         let _ = fs::remove_file(&tmp_pdf);
         format!("PDF 저장 교체 실패: {}", e)
     })?;
@@ -1288,5 +1486,127 @@ mod tests {
             }))
             .collect();
         assert!(save_risk_library(&tmp.path, json!({ "entries": too_many })).is_err());
+    }
+
+    #[test]
+    fn day_backup_rotates_three_generations() {
+        let tmp = TempDir::new("day_bak_rot");
+        let d_dir = day_dir(&tmp.path, "2026-12-10").unwrap();
+        let data_path = d_dir.join("data.json");
+        fs::create_dir_all(&d_dir).unwrap();
+
+        let make_bytes = |tag: &str| {
+            serde_json::to_string_pretty(&json!({
+                "schemaVersion": 1,
+                "date": "2026-12-10",
+                "tag": tag
+            }))
+            .unwrap()
+            .into_bytes()
+        };
+
+        let v1 = make_bytes("v1");
+        let v2 = make_bytes("v2");
+        let v3 = make_bytes("v3");
+        let v4 = make_bytes("v4");
+        let v5 = make_bytes("v5");
+
+        // 최초 저장: 기존 data.json 없으므로 백업 없음
+        rotate_day_backups(&d_dir, &v1, 0);
+        atomic_write_bytes(&data_path, &v1).unwrap();
+        assert!(!d_dir.join("data.json.bak1").exists());
+
+        // 2~5회 저장: 3세대 회전 검증
+        for (idx, bytes) in [&v2, &v3, &v4, &v5].iter().enumerate() {
+            rotate_day_backups(&d_dir, bytes, 0);
+            atomic_write_bytes(&data_path, bytes).unwrap();
+            if idx == 0 {
+                assert_eq!(fs::read(d_dir.join("data.json.bak1")).unwrap(), v1);
+                assert!(!d_dir.join("data.json.bak2").exists());
+            } else if idx == 1 {
+                assert_eq!(fs::read(d_dir.join("data.json.bak1")).unwrap(), v2);
+                assert_eq!(fs::read(d_dir.join("data.json.bak2")).unwrap(), v1);
+                assert!(!d_dir.join("data.json.bak3").exists());
+            } else if idx == 2 {
+                assert_eq!(fs::read(d_dir.join("data.json.bak1")).unwrap(), v3);
+                assert_eq!(fs::read(d_dir.join("data.json.bak2")).unwrap(), v2);
+                assert_eq!(fs::read(d_dir.join("data.json.bak3")).unwrap(), v1);
+            } else {
+                assert_eq!(fs::read(d_dir.join("data.json.bak1")).unwrap(), v4);
+                assert_eq!(fs::read(d_dir.join("data.json.bak2")).unwrap(), v3);
+                assert_eq!(fs::read(d_dir.join("data.json.bak3")).unwrap(), v2);
+            }
+        }
+    }
+
+    #[test]
+    fn day_backup_throttle_and_shrink_bypass() {
+        let tmp = TempDir::new("day_bak_throttle");
+        let d_dir = day_dir(&tmp.path, "2026-12-10").unwrap();
+        let long_text = "A".repeat(400);
+
+        // 1차 저장 -> 백업 없음
+        save_day(&tmp.path, "2026-12-10", json!({ "note": long_text, "rev": 1 })).unwrap();
+        assert!(!d_dir.join("data.json.bak1").exists());
+
+        // 2차 저장 -> bak1 없으므로 스로틀 무관하게 백업 생성
+        save_day(&tmp.path, "2026-12-10", json!({ "note": long_text, "rev": 2 })).unwrap();
+        let bak1_v1: Value = serde_json::from_slice(&fs::read(d_dir.join("data.json.bak1")).unwrap()).unwrap();
+        assert_eq!(bak1_v1["rev"], 1);
+
+        // 3차 저장 (유사 길이, 600초 이내) -> 스로틀로 회전 안 함
+        save_day(&tmp.path, "2026-12-10", json!({ "note": long_text, "rev": 3 })).unwrap();
+        let bak1_still: Value = serde_json::from_slice(&fs::read(d_dir.join("data.json.bak1")).unwrap()).unwrap();
+        assert_eq!(bak1_still["rev"], 1);
+        assert!(!d_dir.join("data.json.bak2").exists());
+
+        // 4차 저장 (기존의 50% 미만으로 급감) -> 스로틀 무시하고 즉시 회전
+        save_day(&tmp.path, "2026-12-10", json!({ "rev": 4 })).unwrap();
+        let bak1_v3: Value = serde_json::from_slice(&fs::read(d_dir.join("data.json.bak1")).unwrap()).unwrap();
+        let bak2_v1: Value = serde_json::from_slice(&fs::read(d_dir.join("data.json.bak2")).unwrap()).unwrap();
+        assert_eq!(bak1_v3["rev"], 3);
+        assert_eq!(bak2_v1["rev"], 1);
+    }
+
+    #[test]
+    fn day_backup_skips_identical_content() {
+        let tmp = TempDir::new("day_bak_same");
+        let d_dir = day_dir(&tmp.path, "2026-12-10").unwrap();
+        save_day(&tmp.path, "2026-12-10", json!({ "rev": 1 })).unwrap();
+        save_day(&tmp.path, "2026-12-10", json!({ "rev": 1 })).unwrap();
+        assert!(!d_dir.join("data.json.bak1").exists());
+    }
+
+    #[test]
+    fn day_backup_failure_does_not_block_save() {
+        let tmp = TempDir::new("day_bak_fail");
+        let d_dir = day_dir(&tmp.path, "2026-12-10").unwrap();
+        save_day(&tmp.path, "2026-12-10", json!({ "rev": 1 })).unwrap();
+        // 비어있지 않은 디렉터리로 data.json.bak3 를 만들어 삭제 실패 유도
+        fs::create_dir_all(d_dir.join("data.json.bak3").join("keep")).unwrap();
+
+        save_day(&tmp.path, "2026-12-10", json!({ "rev": 2 })).unwrap();
+        let loaded = load_day(&tmp.path, "2026-12-10").unwrap();
+        assert_eq!(loaded["rev"], 2);
+    }
+
+    #[test]
+    fn test_wait_for_pdf_file_and_tail_stderr() {
+        let tmp = TempDir::new("pdf_wait");
+        let missing = tmp.path.join("nope.pdf");
+        assert!(!wait_for_pdf_file(&missing, Duration::from_millis(50), Duration::from_millis(20)));
+
+        let empty = tmp.path.join("empty.pdf");
+        fs::write(&empty, b"").unwrap();
+        assert!(!wait_for_pdf_file(&empty, Duration::from_millis(50), Duration::from_millis(20)));
+
+        let ready = tmp.path.join("ok.pdf");
+        fs::write(&ready, b"%PDF-1.4").unwrap();
+        assert!(wait_for_pdf_file(&ready, Duration::from_millis(100), Duration::from_millis(20)));
+
+        let raw = "line1\nfile:///C:/secret/path.html\nerr A\nerr B\n";
+        let sanitized = tail_stderr_sanitized(raw, 300);
+        assert!(!sanitized.contains("file:///"));
+        assert!(sanitized.contains("err A | err B"));
     }
 }

@@ -92,25 +92,26 @@
       sections.push("- 최근(전일) 교육내용 (동일 문구 반복 지양):\n" + cleanStr(d.prevEduContents).slice(0, 800));
     }
 
+    var EDU_BULLET = "- ";
     sections.push("", "[출력 규칙 - 반드시 준수]");
     if (mode === "append") {
       sections.push(
-        "1. 기존 교육내용과 중복되지 않는 새로운 안전교육 항목 1~4줄만 번호(1. ~)를 매겨 작성하세요.",
+        "1. 기존 교육내용과 중복되지 않는 새로운 안전교육 항목 1~4줄만 각 줄 맨 앞에 '- ' 를 붙여 한 줄씩 작성하세요.",
         "2. 기존 교육내용을 다시 출력하지 마세요."
       );
     } else if (mode === "improve") {
       sections.push(
-        "1. 현재 교육내용의 줄 수(5~7줄)와 번호(1. ~) 형식을 유지하면서 현장 맞춤형으로 구체화하세요."
+        "1. 현재 교육내용의 줄 수(5~7줄)와 각 줄 맨 앞 '- ' 형식을 유지하면서 현장 맞춤형으로 구체화하세요."
       );
     } else {
       sections.push(
-        "1. 번호를 매긴 한국어 안전교육 내용 5~7줄만 작성하세요. (예: 1. ...)"
+        "1. 각 줄 맨 앞에 '- ' 를 붙여 한국어 안전교육 내용 5~7줄만 한 줄씩 작성하세요. (예: - ...)"
       );
     }
     sections.push(
       "2. 각 줄은 60자 내외로 간결하게 작성하세요.",
       "3. 공종·장비·기상 조건과 직접 관련된 구체적 위험요인과 예방수칙을 적고, 추상적·상투적 법령 문구는 피하세요.",
-      "4. JSON, 마크다운 코드펜스(```), 머리말, 맺음말 없이 번호 매긴 줄 목록만 출력하세요."
+      "4. JSON, 마크다운 코드펜스(```), 머리말, 맺음말 없이 '- ' 로 시작하는 줄 목록만 출력하세요."
     );
 
     return sections.join("\n");
@@ -128,6 +129,8 @@
       !/^\d+[.)]\s*/.test(line);
   }
 
+  var EDU_BULLET = "- ";
+
   function parseEduResponse(text, mode) {
     var m = mode === "improve" || mode === "append" ? mode : "generate";
     var minLines = m === "append" ? 1 : 5;
@@ -141,7 +144,7 @@
         warnings: ["AI 응답이 비어 있습니다."],
         retryHint: m === "append"
           ? "응답이 비어 있습니다. 추가할 안전교육 내용 1~4줄만 출력해 주세요."
-          : "응답이 비어 있습니다. 번호(1. ~ 6.)를 매긴 안전교육 내용 5~7줄만 출력해 주세요.",
+          : "응답이 비어 있습니다. 각 줄 맨 앞에 '- ' 를 붙여 안전교육 내용 5~7줄만 출력해 주세요.",
         raw: String(text || "")
       };
     }
@@ -170,11 +173,11 @@
       return {
         ok: false,
         lines: items,
-        formatted: items.map(function (b, idx) { return (idx + 1) + ". " + b; }).join("\n"),
+        formatted: items.map(function (b) { return EDU_BULLET + b; }).join("\n"),
         warnings: ["교육내용은 " + minLines + "~" + maxLines + "줄이어야 합니다. (현재 " + items.length + "줄)"],
         retryHint: m === "append"
-          ? "반드시 1~4줄의 번호 매긴 목록만 출력해 주세요."
-          : "반드시 5~7줄의 번호 매긴 목록(1. ~ 6.)으로만 다시 작성해 주세요.",
+          ? "반드시 1~4줄의 '- ' 로 시작하는 목록만 출력해 주세요."
+          : "반드시 5~7줄의 '- ' 로 시작하는 목록으로만 다시 작성해 주세요.",
         raw: String(text || "")
       };
     }
@@ -183,7 +186,7 @@
       if (b.length > 100) {
         warnings.push((idx + 1) + "번 줄이 깁니다 (" + b.length + "자).");
       }
-      return (idx + 1) + ". " + b;
+      return EDU_BULLET + b;
     });
 
     return {
@@ -207,9 +210,12 @@
 
     var combined = existing.concat(additions);
     return combined
-      .map(function (line, idx) {
-        var body = line.replace(/^\d+\s*[.)]\s*/, "").trim();
-        return (idx + 1) + ". " + body;
+      .map(function (line) {
+        var body = line
+          .replace(/^\d+\s*[.)]\s*/, "")
+          .replace(/^[-*•]\s+/, "")
+          .trim();
+        return EDU_BULLET + body;
       })
       .join("\n");
   }

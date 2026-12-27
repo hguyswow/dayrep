@@ -417,6 +417,55 @@
     };
   }
 
+  function pickPrevRiskRows(prevDay, maxRows) {
+    var limit = typeof maxRows === "number" && maxRows > 0 ? Math.floor(maxRows) : 8;
+    if (!prevDay || typeof prevDay !== "object" || !prevDay.tbmLog || !Array.isArray(prevDay.tbmLog.riskRows)) {
+      return [];
+    }
+    var picked = [];
+    var src = prevDay.tbmLog.riskRows;
+    for (var i = 0; i < src.length; i++) {
+      var r = src[i];
+      if (!r || typeof r !== "object") continue;
+      var item = String(r.item || "").trim();
+      var hazard = String(r.hazard || "").trim();
+      if (!item && !hazard) continue;
+      picked.push({
+        item: item,
+        hazard: hazard,
+        type: String(r.type || "").trim(),
+        level: String(r.level || "").trim(),
+        measure: String(r.measure || "").trim()
+      });
+      if (picked.length >= limit) break;
+    }
+    return picked;
+  }
+
+  function rowsFromPrev(prevRows, minRows) {
+    var minCount = typeof minRows === "number" && minRows > 0 ? Math.floor(minRows) : 2;
+    var list = Array.isArray(prevRows) ? prevRows : [];
+    var out = [];
+    for (var i = 0; i < list.length && out.length < 8; i++) {
+      var r = list[i] || {};
+      var lv = String(r.level || "").trim();
+      if (lv !== "상" && lv !== "중" && lv !== "하") {
+        lv = "중";
+      }
+      out.push({
+        item: String(r.item || "").trim(),
+        hazard: String(r.hazard || "").trim(),
+        type: String(r.type || "").trim(),
+        level: lv,
+        measure: String(r.measure || "").trim()
+      });
+    }
+    while (out.length < minCount) {
+      out.push({ item: "", hazard: "", type: "", level: "", measure: "" });
+    }
+    return out;
+  }
+
   return {
     MAX_ENTRIES: MAX_ENTRIES,
     makeKey: makeKey,
@@ -433,6 +482,8 @@
     pickExamples: pickExamples,
     rowSignature: rowSignature,
     collectCompleteSignatures: collectCompleteSignatures,
-    diffChangedCompleteRows: diffChangedCompleteRows
+    diffChangedCompleteRows: diffChangedCompleteRows,
+    pickPrevRiskRows: pickPrevRiskRows,
+    rowsFromPrev: rowsFromPrev
   };
 });

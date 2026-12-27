@@ -31,13 +31,7 @@
   function snapshotElementForPrint(sheetEl) {
     var clone = sheetEl.cloneNode(true);
 
-    // .no-print 제거
-    var noPrints = clone.querySelectorAll(".no-print");
-    for (var i = 0; i < noPrints.length; i++) {
-      noPrints[i].remove();
-    }
-
-    // 원본과 복제본의 textarea, input, select 매칭해 값 텍스트 노드로 치환
+    // 원본과 복제본의 textarea, input, select 매칭해 값 텍스트 노드로 치환 (.no-print 제거 전에 인덱스 정렬 유지)
     var origTas = sheetEl.querySelectorAll("textarea");
     var cloneTas = clone.querySelectorAll("textarea");
     for (var t = 0; t < cloneTas.length; t++) {
@@ -46,7 +40,27 @@
       var div = document.createElement("div");
       div.className = cTa.className + " print-mirror-ta";
       div.classList.remove("has-cell-ai");
-      div.textContent = origTa ? origTa.value : cTa.value;
+      if (origTa && origTa.style && origTa.style.fontSize) {
+        div.style.fontSize = origTa.style.fontSize;
+      }
+      var taVal = origTa ? origTa.value : cTa.value;
+      if (cTa.classList.contains("contents-textarea") && taVal) {
+        var rawLines = String(taVal).split(/\r?\n/);
+        for (var li = 0; li < rawLines.length; li++) {
+          var lineText = rawLines[li];
+          var lineDiv = document.createElement("div");
+          if (/^(?:-\s+|\d+\.\s+|\*\s+)/.test(lineText)) {
+            lineDiv.className = "print-hang-line";
+            lineDiv.textContent = lineText;
+          } else {
+            lineDiv.className = "print-plain-line";
+            lineDiv.textContent = lineText || "\u00A0";
+          }
+          div.appendChild(lineDiv);
+        }
+      } else {
+        div.textContent = taVal;
+      }
       cTa.parentNode.replaceChild(div, cTa);
     }
 
@@ -73,6 +87,12 @@
       sSpan.className = cSel.className + " print-mirror-input";
       sSpan.textContent = origSel ? origSel.value : cSel.value;
       cSel.parentNode.replaceChild(sSpan, cSel);
+    }
+
+    // 값 치환 완료 후 .no-print 제거 (치환 전 1:1 인덱스 정렬 보장)
+    var noPrints = clone.querySelectorAll(".no-print");
+    for (var i = 0; i < noPrints.length; i++) {
+      noPrints[i].remove();
     }
 
     return clone;
@@ -223,6 +243,8 @@
       "body.print-bundle .a4-sheet { box-shadow: none !important; margin: 0 !important; }",
       ".print-page-break { break-after: page; page-break-after: always; }",
       ".print-mirror-ta { white-space: pre-wrap; word-break: break-word; }",
+      ".print-hang-line { padding-left: 1.1em; text-indent: -1.1em; white-space: pre-wrap; word-break: break-word; }",
+      ".print-plain-line { white-space: pre-wrap; word-break: break-word; }",
       ".print-mirror-input { display: inline-block; }",
       "</style>",
       "</head>",

@@ -1,4 +1,5 @@
 use crate::storage::redact_secrets;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -21,6 +22,19 @@ pub const DEFAULT_DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
 pub const DEFAULT_OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 pub const DEFAULT_OLLAMA_ENDPOINT: &str = "http://localhost:11434";
+
+static OPENCODE_SESSION_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn opencode_session_id() -> &'static str {
+    OPENCODE_SESSION_ID.get_or_init(|| {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let pid = std::process::id();
+        format!("dayrep-{:x}-{:x}", pid, now)
+    })
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -262,6 +276,12 @@ async fn call_openai_compat(
     if let Some(title) = extra_title_header {
         req = req.header("X-Title", title);
     }
+    if label == "OpenCode" {
+        let sid = opencode_session_id();
+        if let Ok(hv) = reqwest::header::HeaderValue::from_str(sid) {
+            req = req.header("x-opencode-session", hv);
+        }
+    }
 
     let resp = req
         .send()
@@ -312,6 +332,27 @@ async fn call_openai_compat(
     Ok(AiResponse { text, model })
 }
 
+pub fn format_gemini_http_error(status: u16, raw_text: &str, secret_refs: &[&str]) -> String {
+    let base = format!(
+        "Gemini HTTP {}: {}",
+        status,
+        truncate_redacted(raw_text, secret_refs)
+    );
+    if status == 404 {
+        let lower = raw_text.to_ascii_lowercase();
+        if lower.contains("no longer available")
+            || lower.contains("not found")
+            || lower.contains("models/")
+        {
+            return format!(
+                "{}\n설정 → AI 연결에서 '모델 목록 불러오기'로 사용 가능한 모델을 선택하세요.",
+                base
+            );
+        }
+    }
+    base
+}
+
 async fn call_gemini(
     client: &reqwest::Client,
     options: &AiOptions,
@@ -341,10 +382,10 @@ async fn call_gemini(
         .map_err(|e| truncate_redacted(&format!("Gemini 응답 읽기 실패: {}", e), &secret_refs))?;
 
     if !status.is_success() {
-        return Err(format!(
-            "Gemini HTTP {}: {}",
+        return Err(format_gemini_http_error(
             status.as_u16(),
-            truncate_redacted(&raw_text, &secret_refs)
+            &raw_text,
+            &secret_refs,
         ));
     }
 
@@ -724,6 +765,56 @@ async fn call_claude_cli(options: &AiOptions, prompt: &str) -> Result<AiResponse
     .map_err(|e| format!("Claude Code CLI 작업 실행 오류: {}", e))?
 }
 
+pub fn build_gemini_list_models_url(
+    base_url: Option<&str>,
+    page_token: Option<&str>,
+) -> Result<String, String> {
+    let base = base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_GEMINI_BASE_URL);
+    let clean_base = validate_http_url(base)?;
+    let mut url = format!("{}/models?pageSize=1000", clean_base.trim_end_matches('/'));
+    if let Some(tok) = page_token.map(str::trim).filter(|s| !s.is_empty()) {
+        url.push_str("&pageToken=");
+        url.push_str(tok);
+    }
+    Ok(url)
+}
+
+pub fn parse_gemini_models_page(val: &Value) -> (Vec<String>, Option<String>) {
+    let mut out = Vec::new();
+    if let Some(arr) = val.get("models").and_then(|m| m.as_array()) {
+        for item in arr.iter().take(2000) {
+            let supports_gen = item
+                .get("supportedGenerationMethods")
+                .and_then(|m| m.as_array())
+                .map(|methods| {
+                    methods
+                        .iter()
+                        .any(|x| x.as_str() == Some("generateContent"))
+                })
+                .unwrap_or(false);
+            if !supports_gen {
+                continue;
+            }
+            if let Some(name) = item.get("name").and_then(|x| x.as_str()) {
+                let clean = name.strip_prefix("models/").unwrap_or(name).trim();
+                if !clean.is_empty() {
+                    out.push(clean.to_string());
+                }
+            }
+        }
+    }
+    let next_token = val
+        .get("nextPageToken")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    (out, next_token)
+}
+
 pub async fn list_models_with_secrets(
     engine: &str,
     options: &AiOptions,
@@ -736,9 +827,11 @@ pub async fn list_models_with_secrets(
         .map_err(|e| format!("HTTP 클라이언트 생성 실패: {}", e))?;
 
     match clean_engine.as_str() {
-        "lmstudio" | "openrouter" => {
+        "lmstudio" | "openrouter" | "opencode" => {
             let default_base = if clean_engine == "openrouter" {
                 DEFAULT_OPENROUTER_BASE_URL
+            } else if clean_engine == "opencode" {
+                DEFAULT_OPENCODE_BASE_URL
             } else {
                 DEFAULT_LMSTUDIO_BASE_URL
             };
@@ -760,12 +853,14 @@ pub async fn list_models_with_secrets(
             let val: Value = resp.json().await.map_err(|e| format!("JSON 파싱 실패: {}", e))?;
             let mut out = Vec::new();
             if let Some(arr) = val.get("data").and_then(|d| d.as_array()) {
-                for item in arr.iter().take(100) {
+                for item in arr.iter().take(2000) {
                     if let Some(id) = item.get("id").and_then(|x| x.as_str()) {
                         out.push(id.to_string());
                     }
                 }
             }
+            out.sort();
+            out.dedup();
             Ok(out)
         }
         "ollama" => {
@@ -784,15 +879,404 @@ pub async fn list_models_with_secrets(
             let val: Value = resp.json().await.map_err(|e| format!("JSON 파싱 실패: {}", e))?;
             let mut out = Vec::new();
             if let Some(arr) = val.get("models").and_then(|m| m.as_array()) {
-                for item in arr.iter().take(100) {
+                for item in arr.iter().take(2000) {
                     if let Some(name) = item.get("name").and_then(|x| x.as_str()) {
                         out.push(name.to_string());
                     }
                 }
             }
+            out.sort();
+            out.dedup();
+            Ok(out)
+        }
+        "gemini" => {
+            let key = require_secret(secrets, "gemini", "Gemini")?;
+            let secret_refs = [key];
+            let mut out = Vec::new();
+            let mut page_token: Option<String> = None;
+
+            for _ in 0..5 {
+                let url = build_gemini_list_models_url(
+                    options.base_url.as_deref(),
+                    page_token.as_deref(),
+                )?;
+                let resp = client
+                    .get(&url)
+                    .header("x-goog-api-key", key)
+                    .send()
+                    .await
+                    .map_err(|e| map_reqwest_error("Gemini", &url, e, &secret_refs))?;
+
+                let status = resp.status();
+                let raw_text = resp
+                    .text()
+                    .await
+                    .map_err(|e| truncate_redacted(&format!("Gemini 모델 조회 응답 읽기 실패: {}", e), &secret_refs))?;
+
+                if !status.is_success() {
+                    return Err(format_gemini_http_error(
+                        status.as_u16(),
+                        &raw_text,
+                        &secret_refs,
+                    ));
+                }
+
+                let val: Value = serde_json::from_str(&raw_text)
+                    .map_err(|e| format!("Gemini 모델 목록 JSON 파싱 실패: {}", e))?;
+                let (items, next) = parse_gemini_models_page(&val);
+                out.extend(items);
+                match next {
+                    Some(tok) => page_token = Some(tok),
+                    None => break,
+                }
+            }
+
+            out.sort();
+            out.dedup();
             Ok(out)
         }
         _ => Ok(Vec::new()),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AiImagePart {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+pub fn build_openai_compat_vision_request(
+    base_url: Option<&str>,
+    default_base: &str,
+    model: Option<&str>,
+    default_model: &str,
+    system_prompt: &str,
+    user_text: &str,
+    images: &[AiImagePart],
+    temperature: Option<f32>,
+    api_key: Option<&str>,
+) -> Result<(String, Value, String), String> {
+    let base = base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_base);
+    let clean_base = validate_http_url(base)?;
+    let url = format!("{}/chat/completions", clean_base.trim_end_matches('/'));
+    let model_name = model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_model);
+    let temp = temperature.unwrap_or(0.2);
+
+    let mut content_parts = vec![json!({ "type": "text", "text": user_text })];
+    for img in images {
+        let b64 = STANDARD.encode(&img.bytes);
+        let data_url = format!("data:{};base64,{}", img.mime, b64);
+        content_parts.push(json!({
+            "type": "image_url",
+            "image_url": { "url": data_url }
+        }));
+    }
+
+    let mut messages = Vec::new();
+    if !system_prompt.trim().is_empty() {
+        messages.push(json!({ "role": "system", "content": system_prompt }));
+    }
+    messages.push(json!({ "role": "user", "content": content_parts }));
+
+    let body = json!({
+        "model": model_name,
+        "messages": messages,
+        "temperature": temp
+    });
+    let bearer = api_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("lm-studio")
+        .to_string();
+    Ok((url, body, bearer))
+}
+
+pub fn build_gemini_vision_request(
+    base_url: Option<&str>,
+    model: Option<&str>,
+    system_prompt: &str,
+    user_text: &str,
+    images: &[AiImagePart],
+    temperature: Option<f32>,
+) -> Result<(String, Value, String), String> {
+    let base = base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_GEMINI_BASE_URL);
+    let clean_base = validate_http_url(base)?;
+    let model_name = model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("gemini-2.0-flash");
+    let url = format!(
+        "{}/models/{}:generateContent",
+        clean_base.trim_end_matches('/'),
+        model_name
+    );
+    let temp = temperature.unwrap_or(0.2);
+
+    let mut parts = vec![json!({ "text": user_text })];
+    for img in images {
+        let b64 = STANDARD.encode(&img.bytes);
+        parts.push(json!({
+            "inlineData": {
+                "mimeType": img.mime,
+                "data": b64
+            }
+        }));
+    }
+
+    let mut body = json!({
+        "contents": [{ "role": "user", "parts": parts }],
+        "generationConfig": {
+            "temperature": temp,
+            "responseMimeType": "application/json"
+        }
+    });
+    if !system_prompt.trim().is_empty() {
+        body["systemInstruction"] = json!({ "parts": [{ "text": system_prompt }] });
+    }
+    Ok((url, body, model_name.to_string()))
+}
+
+async fn call_openai_compat_vision(
+    client: &reqwest::Client,
+    label: &str,
+    default_base: &str,
+    default_model: &str,
+    options: &AiOptions,
+    system_prompt: &str,
+    user_text: &str,
+    images: &[AiImagePart],
+    api_key: Option<&str>,
+    x_title: Option<&str>,
+) -> Result<AiResponse, String> {
+    let (url, body, bearer) = build_openai_compat_vision_request(
+        options.base_url.as_deref(),
+        default_base,
+        options.model.as_deref(),
+        default_model,
+        system_prompt,
+        user_text,
+        images,
+        options.temperature,
+        api_key,
+    )?;
+
+    let mut secret_refs: Vec<&str> = Vec::new();
+    if let Some(k) = api_key {
+        if !k.trim().is_empty() {
+            secret_refs.push(k);
+        }
+    }
+
+    let mut req = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {}", bearer))
+        .json(&body);
+
+    if let Some(title) = x_title {
+        req = req.header("X-Title", title);
+    }
+    if label == "OpenCode" {
+        req = req.header("X-OpenCode-Session", opencode_session_id());
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| map_reqwest_error(label, &url, e, &secret_refs))?;
+
+    let status = resp.status();
+    let raw_text = resp
+        .text()
+        .await
+        .map_err(|e| truncate_redacted(&format!("{} 응답 읽기 실패: {}", label, e), &secret_refs))?;
+
+    if !status.is_success() {
+        return Err(format!(
+            "{} HTTP {}: {}",
+            label,
+            status.as_u16(),
+            truncate_redacted(&raw_text, &secret_refs)
+        ));
+    }
+
+    let val: Value = serde_json::from_str(&raw_text)
+        .map_err(|e| format!("{} JSON 파싱 실패: {}", label, e))?;
+    let text = val
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c0| c0.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|s| s.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("{} 응답에 'choices[0].message.content'가 없습니다.", label))?;
+
+    let used_model = val
+        .get("model")
+        .and_then(|x| x.as_str())
+        .unwrap_or_else(|| options.model.as_deref().unwrap_or(default_model))
+        .to_string();
+
+    Ok(AiResponse {
+        text,
+        model: used_model,
+    })
+}
+
+async fn call_gemini_vision(
+    client: &reqwest::Client,
+    options: &AiOptions,
+    system_prompt: &str,
+    user_text: &str,
+    images: &[AiImagePart],
+    api_key: &str,
+) -> Result<AiResponse, String> {
+    let (url, body, model_name) = build_gemini_vision_request(
+        options.base_url.as_deref(),
+        options.model.as_deref(),
+        system_prompt,
+        user_text,
+        images,
+        options.temperature,
+    )?;
+
+    let secret_refs = [api_key];
+    let resp = client
+        .post(&url)
+        .header("x-goog-api-key", api_key)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| map_reqwest_error("Gemini", &url, e, &secret_refs))?;
+
+    let status = resp.status();
+    let raw_text = resp
+        .text()
+        .await
+        .map_err(|e| truncate_redacted(&format!("Gemini 응답 읽기 실패: {}", e), &secret_refs))?;
+
+    if !status.is_success() {
+        return Err(format_gemini_http_error(
+            status.as_u16(),
+            &raw_text,
+            &secret_refs,
+        ));
+    }
+
+    let val: Value = serde_json::from_str(&raw_text)
+        .map_err(|e| format!("Gemini JSON 파싱 실패: {}", e))?;
+    let text = val
+        .get("candidates")
+        .and_then(|c| c.get(0))
+        .and_then(|c0| c0.get("content"))
+        .and_then(|cnt| cnt.get("parts"))
+        .and_then(|p| p.get(0))
+        .and_then(|p0| p0.get("text"))
+        .and_then(|s| s.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| "Gemini 응답에 'candidates[0].content.parts[0].text'가 없습니다.".to_string())?;
+
+    Ok(AiResponse {
+        text,
+        model: model_name,
+    })
+}
+
+pub async fn ai_generate_with_images(
+    engine: &str,
+    system_prompt: &str,
+    user_text: &str,
+    images: &[AiImagePart],
+    options: &AiOptions,
+    secrets: &BTreeMap<String, String>,
+) -> Result<AiResponse, String> {
+    if user_text.trim().is_empty() || images.is_empty() {
+        return Err("분석할 프롬프트 또는 이미지가 비어 있습니다.".to_string());
+    }
+    let clean_engine = engine.trim().to_ascii_lowercase();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(90))
+        .build()
+        .map_err(|e| format!("HTTP 클라이언트 생성 실패: {}", e))?;
+
+    match clean_engine.as_str() {
+        "gemini" => {
+            let key = require_secret(secrets, "gemini", "Gemini")?;
+            call_gemini_vision(&client, options, system_prompt, user_text, images, key).await
+        }
+        "openrouter" => {
+            let key = require_secret(secrets, "openrouter", "OpenRouter")?;
+            call_openai_compat_vision(
+                &client,
+                "OpenRouter",
+                DEFAULT_OPENROUTER_BASE_URL,
+                "google/gemini-2.0-flash-001",
+                options,
+                system_prompt,
+                user_text,
+                images,
+                Some(key),
+                Some("dayrep"),
+            )
+            .await
+        }
+        "opencode" => {
+            let key = require_secret(secrets, "opencode", "OpenCode")?;
+            call_openai_compat_vision(
+                &client,
+                "OpenCode",
+                DEFAULT_OPENCODE_BASE_URL,
+                "gpt-4o-mini",
+                options,
+                system_prompt,
+                user_text,
+                images,
+                Some(key),
+                None,
+            )
+            .await
+        }
+        "lmstudio" => {
+            let key = secrets.get("lmstudio").map(String::as_str);
+            call_openai_compat_vision(
+                &client,
+                "LM Studio",
+                DEFAULT_LMSTUDIO_BASE_URL,
+                "local-model",
+                options,
+                system_prompt,
+                user_text,
+                images,
+                key,
+                None,
+            )
+            .await
+        }
+        "openai_compat" => {
+            let key = secrets.get("openai_compat").map(String::as_str);
+            call_openai_compat_vision(
+                &client,
+                "OpenAI 호환",
+                DEFAULT_LMSTUDIO_BASE_URL,
+                "gpt-4o-mini",
+                options,
+                system_prompt,
+                user_text,
+                images,
+                key,
+                None,
+            )
+            .await
+        }
+        _ => Err(format!("이 엔진은 이미지 인식을 지원하지 않습니다: {}", engine)),
     }
 }
 
@@ -1147,5 +1631,197 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err2.contains("허용되지 않는 문자"), "unexpected err: {}", err2);
+    }
+
+    #[tokio::test]
+    async fn test_list_models_opencode_openrouter_sort_and_dedup() {
+        let body = json!({
+            "data": [
+                { "id": "meta-llama/llama-3-70b-instruct:free" },
+                { "id": "anthropic/claude-3.5-sonnet" },
+                { "id": "meta-llama/llama-3-70b-instruct:free" },
+                { "id": "google/gemini-2.0-flash-exp:free" }
+            ]
+        })
+        .to_string();
+        let (base, _handle) = spawn_mock_http_server("200 OK", &body);
+        let opts = AiOptions {
+            base_url: Some(base),
+            ..Default::default()
+        };
+        let empty_secrets = BTreeMap::new();
+        let list = list_models_with_secrets("opencode", &opts, &empty_secrets)
+            .await
+            .expect("list models success");
+
+        assert_eq!(list.len(), 3);
+        assert_eq!(
+            list,
+            vec![
+                "anthropic/claude-3.5-sonnet",
+                "google/gemini-2.0-flash-exp:free",
+                "meta-llama/llama-3-70b-instruct:free"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_opencode_sends_session_header() {
+        let body = json!({
+            "choices": [
+                { "message": { "content": "OpenCode 응답" } }
+            ],
+            "model": "zen-model"
+        })
+        .to_string();
+        let (base, handle) = spawn_mock_http_server("200 OK", &body);
+        let opts = AiOptions {
+            base_url: Some(base),
+            model: Some("zen-model".to_string()),
+            ..Default::default()
+        };
+        let mut secrets = BTreeMap::new();
+        secrets.insert("opencode".to_string(), "test-opencode-key".to_string());
+
+        let resp = ai_generate_with_secrets("opencode", "테스트 프롬프트", &opts, &secrets)
+            .await
+            .expect("opencode generation success");
+
+        assert_eq!(resp.text, "OpenCode 응답");
+        let raw_req = handle.join().expect("join mock server");
+        let raw_lower = raw_req.to_ascii_lowercase();
+        assert!(
+            raw_lower.contains("x-opencode-session: dayrep-"),
+            "Request must contain x-opencode-session header with dayrep- prefix, got: {}",
+            raw_req
+        );
+        assert!(
+            raw_lower.contains("authorization: bearer test-opencode-key"),
+            "Request must contain authorization header, got: {}",
+            raw_req
+        );
+    }
+
+    #[test]
+    fn test_vision_request_builders_include_image_and_exclude_secrets() {
+        let img = AiImagePart {
+            mime: "image/jpeg".to_string(),
+            bytes: vec![0xFF, 0xD8, 0xFF, 0xE0],
+        };
+        let secret_key = "sk-or-secret-test-key-999";
+
+        let (or_url, or_body, or_bearer) = build_openai_compat_vision_request(
+            None,
+            DEFAULT_OPENROUTER_BASE_URL,
+            Some("openai/gpt-4o-mini"),
+            "gpt-4o-mini",
+            "sys prompt",
+            "2026-10 영수증",
+            &[img.clone()],
+            Some(0.1),
+            Some(secret_key),
+        )
+        .unwrap();
+        assert!(or_url.ends_with("/chat/completions"));
+        assert_eq!(or_bearer, secret_key);
+        let or_str = or_body.to_string();
+        assert!(or_str.contains("data:image/jpeg;base64,/9j/4A=="));
+        assert!(!or_str.contains(secret_key));
+
+        let (gem_url, gem_body, gem_model) = build_gemini_vision_request(
+            None,
+            Some("gemini-2.0-flash"),
+            "sys prompt",
+            "2026-10 영수증",
+            &[img],
+            Some(0.1),
+        )
+        .unwrap();
+        assert!(gem_url.contains("gemini-2.0-flash:generateContent"));
+        assert_eq!(gem_model, "gemini-2.0-flash");
+        assert_eq!(
+            gem_body["contents"][0]["parts"][1]["inlineData"]["mimeType"],
+            "image/jpeg"
+        );
+        assert_eq!(
+            gem_body["contents"][0]["parts"][1]["inlineData"]["data"],
+            "/9j/4A=="
+        );
+        assert_eq!(
+            gem_body["generationConfig"]["responseMimeType"],
+            "application/json"
+        );
+    }
+
+    #[test]
+    fn test_vision_rejects_unsupported_engines() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let img = AiImagePart {
+            mime: "image/jpeg".to_string(),
+            bytes: vec![1, 2, 3],
+        };
+        let secrets = BTreeMap::new();
+        let opts = AiOptions::default();
+        for eng in ["hermes", "ollama", "deepseek", "claude_cli"] {
+            let err = rt
+                .block_on(ai_generate_with_images(
+                    eng,
+                    "sys",
+                    "user",
+                    &[img.clone()],
+                    &opts,
+                    &secrets,
+                ))
+                .unwrap_err();
+            assert!(err.contains("지원하지 않습니다"), "engine={} err={}", eng, err);
+        }
+    }
+
+    #[test]
+    fn test_gemini_models_parser_and_url_and_404_error() {
+        let url1 = build_gemini_list_models_url(None, None).unwrap();
+        assert_eq!(
+            url1,
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
+        );
+        assert!(!url1.contains("key="));
+
+        let url2 = build_gemini_list_models_url(Some("https://example.test/v1beta/"), Some("tok123")).unwrap();
+        assert_eq!(
+            url2,
+            "https://example.test/v1beta/models?pageSize=1000&pageToken=tok123"
+        );
+
+        let page = json!({
+            "models": [
+                { "name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"] },
+                { "name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent", "countTokens"] },
+                { "name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"] },
+                { "name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"] },
+                { "name": "models/aqa", "supportedGenerationMethods": ["generateAnswer"] }
+            ],
+            "nextPageToken": "next-p2"
+        });
+        let (mut list, next) = parse_gemini_models_page(&page);
+        list.sort();
+        list.dedup();
+        assert_eq!(list, vec!["gemini-2.5-flash", "gemini-2.5-pro"]);
+        assert_eq!(next.as_deref(), Some("next-p2"));
+
+        let (empty_list, empty_next) = parse_gemini_models_page(&json!({}));
+        assert!(empty_list.is_empty());
+        assert!(empty_next.is_none());
+
+        let secret = "AIzaTestSecretKey987654";
+        let err404 = format_gemini_http_error(
+            404,
+            "models/gemini-2.0-flash is no longer available. key=AIzaTestSecretKey987654",
+            &[secret],
+        );
+        assert!(err404.contains("모델 목록 불러오기"));
+        assert!(!err404.contains(secret));
+
+        let err403 = format_gemini_http_error(403, "API key not valid", &[secret]);
+        assert!(!err403.contains("모델 목록 불러오기"));
     }
 }

@@ -17,9 +17,9 @@ function runTests() {
   // 1. 프롬프트 빌더 및 개인정보 제외 검증
   const prompt = buildEduPrompt(
     {
-      siteName: "OO역세권 도시시설물 공사",
+      siteName: "검암역세권 도시시설물 공사",
       construction: {
-        projectName: "OO역세권 보도육교 설치공사",
+        projectName: "검암역세권 보도육교 설치공사",
         overview: "보도육교 기초 및 강재 거더 거치",
         processes: [
           { name: "앙카 설치", progress: 45, equipment: "카고크레인", memo: "협소 구간" }
@@ -40,7 +40,7 @@ function runTests() {
       prevEduContents: "1. 전날 교육내용"
     }
   );
-  assert.ok(prompt.includes("OO역세권 보도육교 설치공사"));
+  assert.ok(prompt.includes("검암역세권 보도육교 설치공사"));
   assert.ok(prompt.includes("앙카 설치 (공정률 45%)"));
   assert.ok(prompt.includes("25톤 크레인"));
   assert.ok(!prompt.includes("홍길동SECRET"), "근로자 성명은 프롬프트에 포함되면 안 됨");
@@ -71,8 +71,8 @@ function runTests() {
   ].join("\n"));
   assert.strictEqual(r2.ok, true);
   assert.strictEqual(r2.lines.length, 5);
-  assert.strictEqual(r2.lines[0], "1. 첫째 줄 점검");
-  assert.strictEqual(r2.lines[3], "4. 넷째 줄 점검");
+  assert.strictEqual(r2.lines[0], "- 첫째 줄 점검");
+  assert.strictEqual(r2.lines[3], "- 넷째 줄 점검");
 
   // 4. 빈 응답 실패
   const rEmpty = parseEduResponse("   \n  ");
@@ -176,7 +176,25 @@ function runTests() {
   assert.strictEqual(appendTooLong.ok, false);
 
   const merged = mergeAppendEduContents("1. 기존1\n2. 기존2", appendParsed.lines);
-  assert.strictEqual(merged, "1. 기존1\n2. 기존2\n3. 강풍 시 크레인 작업 중지\n4. 비계 결속 상태 재확인");
+  assert.strictEqual(merged, "- 기존1\n- 기존2\n- 강풍 시 크레인 작업 중지\n- 비계 결속 상태 재확인");
+
+  // 11-b. DR-48: 번호→바 변환, 바 입력 유지(이중 제거 없음), 빈 줄 제거, append 바 출력
+  assert.strictEqual(r1.lines[0], "- 동절기 노면 결빙 구간 미끄럼 방지 조치 후 작업 시작");
+  const rBarKeep = parseEduResponse([
+    "- 첫째 항목",
+    "",
+    "- 둘째 항목",
+    "- - 하이픈 본문",
+    "- 넷째 항목",
+    "- 다섯째 항목"
+  ].join("\n"));
+  assert.strictEqual(rBarKeep.ok, true);
+  assert.strictEqual(rBarKeep.lines.length, 5);
+  assert.strictEqual(rBarKeep.lines[0], "- 첫째 항목");
+  assert.strictEqual(rBarKeep.lines[2], "- - 하이픈 본문");
+
+  const mergedMixed = mergeAppendEduContents("- 기존A\n\n2) 기존B", ["- 추가C"]);
+  assert.strictEqual(mergedMixed, "- 기존A\n- 기존B\n- 추가C");
 
   // 12. DR-13: buildToolPrompt / parseToolResponse (개인정보 제외, 중복 회피)
   const toolPrompt = buildToolPrompt(

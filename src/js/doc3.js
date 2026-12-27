@@ -26,6 +26,13 @@
 
   function createDoc3Controller() {
     var showStamps = true;
+    var WEATHER_META_PRINT_KEY = "dayrep_weather_meta_print";
+    var printWeatherMeta = false;
+    try {
+      printWeatherMeta = localStorage.getItem(WEATHER_META_PRINT_KEY) === "1";
+    } catch (_) {
+      printWeatherMeta = false;
+    }
     var warningText = "";
 
     function render(container, ctx) {
@@ -213,6 +220,75 @@
         ctx.onDayChange(day);
       });
       weatherSpan.appendChild(selWeather);
+      var btnFetchWeather = makeEl("button", "btn-secondary doc3-weather-btn no-print", "불러오기");
+      btnFetchWeather.type = "button";
+      var metaPrintLabel = makeEl("label", "doc3-weather-print-opt no-print");
+      var chkMetaPrint = document.createElement("input");
+      chkMetaPrint.type = "checkbox";
+      chkMetaPrint.checked = printWeatherMeta;
+      metaPrintLabel.appendChild(chkMetaPrint);
+      metaPrintLabel.appendChild(document.createTextNode(" 상세 인쇄"));
+
+      var savedMeta = patrol.weatherMeta ? String(patrol.weatherMeta) : "";
+      var weatherMetaSpan = makeEl(
+        "span",
+        "doc3-weather-meta" + (printWeatherMeta ? "" : " no-print"),
+        savedMeta
+      );
+      if (!savedMeta) {
+        weatherMetaSpan.style.display = "none";
+      }
+
+      chkMetaPrint.addEventListener("change", function () {
+        printWeatherMeta = chkMetaPrint.checked;
+        try {
+          localStorage.setItem(WEATHER_META_PRINT_KEY, printWeatherMeta ? "1" : "0");
+        } catch (_) {}
+        weatherMetaSpan.className = "doc3-weather-meta" + (printWeatherMeta ? "" : " no-print");
+      });
+
+      btnFetchWeather.addEventListener("click", async function () {
+        var cfg = ctx.settings || {};
+        var lat = cfg.weatherLat !== undefined && cfg.weatherLat !== null && cfg.weatherLat !== ""
+          ? Number(cfg.weatherLat)
+          : 37.5695;
+        var lon = cfg.weatherLon !== undefined && cfg.weatherLon !== null && cfg.weatherLon !== ""
+          ? Number(cfg.weatherLon)
+          : 126.6745;
+        if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180) {
+          if (ctx.showToast) ctx.showToast("설정에서 날씨 기준 위치를 확인하세요", true);
+          return;
+        }
+        if (typeof ctx.invoke !== "function") {
+          if (ctx.showToast) ctx.showToast("오프라인 미리보기에서는 날씨를 불러올 수 없습니다.", true);
+          return;
+        }
+        btnFetchWeather.disabled = true;
+        btnFetchWeather.textContent = "조회중…";
+        try {
+          var info = await ctx.invoke("fetch_weather", { lat: lat, lon: lon, date: day.date });
+          if (info && ["맑음", "흐림", "비", "눈"].indexOf(info.condition) !== -1) {
+            patrol.weather = info.condition;
+            selWeather.value = info.condition;
+            var metaStr =
+              "기온 " + Math.round(Number(info.tempMin || 0)) + "~" + Math.round(Number(info.tempMax || 0)) + "℃ · " +
+              "최대풍속 " + Number(info.windMax || 0).toFixed(1) + "m/s · " +
+              "강수 " + Number(info.precip || 0) + "mm";
+            patrol.weatherMeta = metaStr;
+            weatherMetaSpan.textContent = metaStr;
+            weatherMetaSpan.style.display = "";
+            ctx.onDayChange(day);
+          }
+        } catch (err) {
+          if (ctx.showToast) ctx.showToast(String(err || "날씨 불러오기 실패"), true);
+        } finally {
+          btnFetchWeather.disabled = false;
+          btnFetchWeather.textContent = "불러오기";
+        }
+      });
+      weatherSpan.appendChild(btnFetchWeather);
+      weatherSpan.appendChild(metaPrintLabel);
+      weatherSpan.appendChild(weatherMetaSpan);
       dwWrap.appendChild(weatherSpan);
       tdDateWeather.appendChild(dwWrap);
       rTop2.appendChild(tdDateWeather);
@@ -227,15 +303,30 @@
       rFocus.className = "doc3-focus-row";
       rFocus.appendChild(makeEl("th", "doc3-side-label", "금 주 의\n중점사항"));
       var tdFocus = makeEl("td", "doc3-focus-cell");
+      var focusWrap = makeEl("div", "doc3-focus-wrap");
       var inpFocus = document.createElement("input");
       inpFocus.type = "text";
       inpFocus.className = "sheet-text-input center";
       inpFocus.value = patrol.weeklyFocus || "";
+      if (!String(patrol.weeklyFocus || "").trim() && String(patrol.weeklyFocusPrev || "").trim()) {
+        inpFocus.placeholder = String(patrol.weeklyFocusPrev);
+      }
       inpFocus.addEventListener("input", function () {
         patrol.weeklyFocus = inpFocus.value;
         ctx.onDayChange(day);
       });
-      tdFocus.appendChild(inpFocus);
+      focusWrap.appendChild(inpFocus);
+      if (!String(patrol.weeklyFocus || "").trim() && String(patrol.weeklyFocusPrev || "").trim()) {
+        var btnUsePrevFocus = makeEl("button", "btn-secondary doc3-focus-prev-btn no-print", "전주 내용 사용");
+        btnUsePrevFocus.type = "button";
+        btnUsePrevFocus.addEventListener("click", function () {
+          patrol.weeklyFocus = String(patrol.weeklyFocusPrev || "");
+          ctx.onDayChange(day);
+          render(container, ctx);
+        });
+        focusWrap.appendChild(btnUsePrevFocus);
+      }
+      tdFocus.appendChild(focusWrap);
       rFocus.appendChild(tdFocus);
       focusTable.appendChild(rFocus);
       box.appendChild(focusTable);

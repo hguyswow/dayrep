@@ -24,6 +24,53 @@
     table.appendChild(cg);
   }
 
+  var MIN_RISK_ROWS = 2;
+
+  var DEFAULT_SAFETY_EDU_LABELS = {
+    title: "■ 일일 안전교육 사항",
+    law: "[건설기술진흥법 65조, 시행령 103조]",
+    row1: "작업공법의 이해",
+    row2: "시공상세도면에 따른 세부 시공순서",
+    row3: "시공기술상의 주의사항",
+    hazardTitle: "■ 예상 재해 유형",
+    hazards: {
+      fall: "추락",
+      pinch: "깔림",
+      hit: "물체에 맞음",
+      burn: "화상",
+      caught: "끼임",
+      bump: "부딪힘",
+      shock: "감전",
+      etc: "기타"
+    }
+  };
+
+  function getSafetyEduLabels(tbm) {
+    var saved = (tbm && tbm.safetyEdu && tbm.safetyEdu.labels && typeof tbm.safetyEdu.labels === "object")
+      ? tbm.safetyEdu.labels
+      : {};
+    var savedHz = (saved.hazards && typeof saved.hazards === "object") ? saved.hazards : {};
+    var defHz = DEFAULT_SAFETY_EDU_LABELS.hazards;
+    return {
+      title: String(saved.title || "").trim() || DEFAULT_SAFETY_EDU_LABELS.title,
+      law: String(saved.law || "").trim() || DEFAULT_SAFETY_EDU_LABELS.law,
+      row1: String(saved.row1 || "").trim() || DEFAULT_SAFETY_EDU_LABELS.row1,
+      row2: String(saved.row2 || "").trim() || DEFAULT_SAFETY_EDU_LABELS.row2,
+      row3: String(saved.row3 || "").trim() || DEFAULT_SAFETY_EDU_LABELS.row3,
+      hazardTitle: String(saved.hazardTitle || "").trim() || DEFAULT_SAFETY_EDU_LABELS.hazardTitle,
+      hazards: {
+        fall: String(savedHz.fall || "").trim() || defHz.fall,
+        pinch: String(savedHz.pinch || "").trim() || defHz.pinch,
+        hit: String(savedHz.hit || "").trim() || defHz.hit,
+        burn: String(savedHz.burn || "").trim() || defHz.burn,
+        caught: String(savedHz.caught || "").trim() || defHz.caught,
+        bump: String(savedHz.bump || "").trim() || defHz.bump,
+        shock: String(savedHz.shock || "").trim() || defHz.shock,
+        etc: String(savedHz.etc || "").trim() || defHz.etc
+      }
+    };
+  }
+
   function ensureTbmLog(day) {
     if (!day.tbmLog) {
       day.tbmLog = {
@@ -36,7 +83,7 @@
     }
     var tbm = day.tbmLog;
     if (!Array.isArray(tbm.riskRows)) tbm.riskRows = [];
-    while (tbm.riskRows.length < 4) {
+    while (tbm.riskRows.length < MIN_RISK_ROWS) {
       tbm.riskRows.push({ item: "", hazard: "", type: "", level: "", measure: "" });
     }
     if (!Array.isArray(tbm.workers)) tbm.workers = [];
@@ -46,12 +93,57 @@
     return tbm;
   }
 
+  function getBottomMode(tbm) {
+    return tbm && tbm.bottomMode === "safetyEdu" ? "safetyEdu" : "opinion";
+  }
+
+  function getSignRows(tbm) {
+    if (root.DayrepCarryover && root.DayrepCarryover.clampSignRows) {
+      return root.DayrepCarryover.clampSignRows(tbm && tbm.signRows !== undefined ? tbm.signRows : 15);
+    }
+    var n = Number(tbm && tbm.signRows !== undefined ? tbm.signRows : 15);
+    if (!Number.isInteger(n)) return 15;
+    return Math.max(10, Math.min(15, n));
+  }
+
+  function countHiddenWorkers(tbm, signRows) {
+    if (root.DayrepCarryover && root.DayrepCarryover.countHiddenTbmWorkers) {
+      return root.DayrepCarryover.countHiddenTbmWorkers(tbm && tbm.workers, signRows);
+    }
+    return 0;
+  }
+
+  function ensureSafetyEdu(tbm) {
+    if (!tbm.safetyEdu || typeof tbm.safetyEdu !== "object") {
+      tbm.safetyEdu = {
+        understanding: "",
+        sequence: "",
+        cautions: "",
+        hazards: { fall: false, pinch: false, hit: false, burn: false, caught: false, bump: false, shock: false },
+        etc: ""
+      };
+    }
+    if (!tbm.safetyEdu.hazards || typeof tbm.safetyEdu.hazards !== "object") {
+      tbm.safetyEdu.hazards = { fall: false, pinch: false, hit: false, burn: false, caught: false, bump: false, shock: false };
+    }
+    return tbm.safetyEdu;
+  }
+
   function createDoc5Controller() {
     var showStamps = true;
     var BLANK_DATE_STORAGE_KEY = "dayrep_doc5_blank_date_print";
     var DATE_OFFSET_STORAGE_KEY = "dayrep_doc5_print_date_offset";
+    var TOOLBAR_COLLAPSED_KEY = "dayrep_tbm_toolbar_collapsed";
     var blankDateOnPrint = false;
     var dateOffsetOnPrint = 0;
+    var editingSafetyLabels = false;
+    var resetLabelsArmed = false;
+    var toolbarCollapsed = false;
+    try {
+      toolbarCollapsed = localStorage.getItem(TOOLBAR_COLLAPSED_KEY) === "1";
+    } catch (_) {
+      toolbarCollapsed = false;
+    }
 
     function clampDateOffset(val) {
       var n = Number(val);
@@ -157,10 +249,14 @@
 
     function getAiConfig(ctx) {
       var settings = root.DayrepCarryover.createDefaultSettings(ctx.settings);
-      var aiCfg = settings.ai || {};
-      var engine = aiCfg.engine || "hermes";
-      var ep = (aiCfg.endpoints && aiCfg.endpoints[engine]) || {};
-      return { settings: settings, aiCfg: aiCfg, engine: engine, ep: ep };
+      var resolved = root.DayrepCarryover.resolveAiEngine(settings, "risk");
+      return {
+        settings: settings,
+        aiCfg: settings.ai || {},
+        engine: resolved.engine,
+        ep: { baseUrl: resolved.baseUrl, model: resolved.model },
+        endpoint: resolved.endpoint
+      };
     }
 
     async function callAi(ctx, prompt, temp) {
@@ -684,10 +780,11 @@
 
       var day = ctx.dayData;
       var tbm = ensureTbmLog(day);
-      var settings = root.DayrepCarryover.createDefaultSettings(ctx.settings);
-      var aiCfg = settings.ai || {};
-      var engine = aiCfg.engine || "hermes";
-      var ep = (aiCfg.endpoints && aiCfg.endpoints[engine]) || {};
+      var cfg = getAiConfig(ctx);
+      var settings = cfg.settings;
+      var aiCfg = cfg.aiCfg;
+      var engine = cfg.engine;
+      var ep = cfg.ep;
 
       var basePrompt = root.DayrepAiPrompts.buildRiskPrompt(settings, {
         date: day.date,
@@ -755,6 +852,62 @@
       var menu = makeEl("div", "doc5-header-ai-menu no-print");
       menu.setAttribute("role", "dialog");
       menu.setAttribute("aria-label", "열 AI 생성 옵션");
+
+      if (colKey === "table") {
+        menu.classList.add("doc5-header-ai-menu-table");
+        menu.setAttribute("aria-label", "금일 위험성평가 전체 생성");
+        menu.appendChild(makeEl("div", "header-ai-menu-title", "금일 위험성평가 전체 생성"));
+
+        var rowSel = document.createElement("select");
+        rowSel.className = "doc5-ai-row-select";
+        rowSel.title = "AI가 생성할 위험성평가 행 수";
+        var optAutoRow = document.createElement("option");
+        optAutoRow.value = "auto";
+        optAutoRow.textContent = "자동(3~6행)";
+        rowSel.appendChild(optAutoRow);
+        for (var rcm = MIN_RISK_ROWS; rcm <= MAX_AI_ROW_COUNT; rcm++) {
+          var optRcm = document.createElement("option");
+          optRcm.value = String(rcm);
+          optRcm.textContent = rcm + "행";
+          rowSel.appendChild(optRcm);
+        }
+        rowSel.value = aiRowCount;
+        rowSel.addEventListener("click", function (e) { e.stopPropagation(); });
+        rowSel.addEventListener("change", function () {
+          aiRowCount = rowSel.value || "auto";
+          try {
+            localStorage.setItem(AI_ROW_COUNT_STORAGE_KEY, aiRowCount);
+          } catch (_) {}
+        });
+        var rowLabel = makeEl("label", "", "생성할 행 수 ");
+        rowLabel.appendChild(rowSel);
+        menu.appendChild(rowLabel);
+
+        var btnRun = makeEl("button", "btn-primary btn-menu-opt", "생성");
+        btnRun.type = "button";
+        btnRun.addEventListener("click", function (e) {
+          e.stopPropagation();
+          closeHeaderMenu(false);
+          runRiskGenerate(container, ctx, null);
+        });
+        menu.appendChild(btnRun);
+
+        var tblNotes = makeEl("div", "header-ai-menu-notes");
+        tblNotes.appendChild(makeEl("div", "menu-note-item", "• 장비/도구·유해위험요인·재해형태·위험성·감소대책을 한 번에 만듭니다."));
+        tblNotes.appendChild(makeEl("div", "menu-note-item", "• 바로 반영되지 않고 아래 미리보기에서 확인 후 적용합니다."));
+        menu.appendChild(tblNotes);
+
+        var tblFoot = makeEl("div", "header-ai-menu-foot");
+        var btnTblClose = makeEl("button", "btn-secondary btn-menu-close", "닫기");
+        btnTblClose.type = "button";
+        btnTblClose.addEventListener("click", function (e) {
+          e.stopPropagation();
+          closeHeaderMenu(true, container, ctx);
+        });
+        tblFoot.appendChild(btnTblClose);
+        menu.appendChild(tblFoot);
+        return menu;
+      }
 
       var colConfig = {
         tool: {
@@ -852,30 +1005,145 @@
       var stamps = ctx.stamps || {};
       var tbm = ensureTbmLog(day);
 
-      // 1. 툴바 (.no-print)
-      var toolbar = makeEl("div", "doc-toolbar no-print");
-      var leftGroup = makeEl("div", "toolbar-group");
+      // 1. 툴바 (.no-print, DR-57: 요약 줄 + 4개 접이식 섹션)
+      var toolbarWrap = makeEl("div", "doc5-toolbar-wrap no-print");
+      var summaryBar = makeEl("div", "doc5-toolbar-summary");
+      var summaryLeft = makeEl("div", "doc5-toolbar-summary-left");
+      var summaryRight = makeEl("div", "doc5-toolbar-summary-right");
 
-      var stampLabel = makeEl("label", "toolbar-check");
-      var stampChk = document.createElement("input");
-      stampChk.type = "checkbox";
-      stampChk.checked = showStamps;
-      stampChk.addEventListener("change", function () {
-        showStamps = stampChk.checked;
+      var btnToggleToolbar = makeEl(
+        "button",
+        "btn-secondary doc5-toolbar-toggle",
+        (toolbarCollapsed ? "▸ " : "▾ ") + "T.B.M 도구"
+      );
+      btnToggleToolbar.type = "button";
+      btnToggleToolbar.setAttribute("aria-expanded", toolbarCollapsed ? "false" : "true");
+      summaryLeft.appendChild(btnToggleToolbar);
+
+      var tbBody = makeEl("div", "doc5-toolbar-body" + (toolbarCollapsed ? " hidden" : ""));
+      btnToggleToolbar.addEventListener("click", function () {
+        toolbarCollapsed = !toolbarCollapsed;
+        try {
+          localStorage.setItem(TOOLBAR_COLLAPSED_KEY, toolbarCollapsed ? "1" : "0");
+        } catch (_) {}
+        btnToggleToolbar.textContent = (toolbarCollapsed ? "▸ " : "▾ ") + "T.B.M 도구";
+        btnToggleToolbar.setAttribute("aria-expanded", toolbarCollapsed ? "false" : "true");
+        tbBody.classList.toggle("hidden", toolbarCollapsed);
+      });
+
+      function makeSection(titleText) {
+        var sec = makeEl("div", "doc5-tb-sec");
+        sec.appendChild(makeEl("span", "doc5-tb-sec-title", titleText));
+        var items = makeEl("div", "doc5-tb-sec-items");
+        sec.appendChild(items);
+        tbBody.appendChild(sec);
+        return items;
+      }
+
+      var secRisk = makeSection("위험성평가");
+      var secCrew = makeSection("명단·기간");
+      var secPrint = makeSection("인쇄 옵션");
+      var secBottom = makeSection("하단 영역");
+
+      // [위험성평가 섹션]
+      if (root.DayrepAiPrompts) {
+        var isTableAiActive = aiActiveTask && aiActiveTask.type === "table";
+        var btnAiRisk = makeEl(
+          "button",
+          "btn-primary" + (isTableAiActive ? " btn-ai-active" : ""),
+          aiBusy ? "" : "AI로 위험성평가 생성"
+        );
+        btnAiRisk.type = "button";
+        btnAiRisk.disabled = aiBusy;
+        if (isTableAiActive) {
+          btnAiRisk.setAttribute("aria-busy", "true");
+          btnAiRisk.title = "생성 중…";
+          var spTable = makeEl("span", "ai-btn-spinner");
+          spTable.setAttribute("aria-hidden", "true");
+          btnAiRisk.appendChild(spTable);
+          btnAiRisk.appendChild(document.createTextNode(" AI 생성 중..."));
+        } else if (aiBusy) {
+          btnAiRisk.title = "다른 AI 작업 진행 중";
+          btnAiRisk.textContent = "AI 생성 중...";
+        }
+        btnAiRisk.addEventListener("click", function () {
+          runRiskGenerate(container, ctx, null);
+        });
+        secRisk.appendChild(btnAiRisk);
+
+        var selAiRowCnt = document.createElement("select");
+        selAiRowCnt.className = "doc5-ai-row-select no-print";
+        selAiRowCnt.title = "AI가 생성할 위험성평가 행 수";
+        selAiRowCnt.disabled = aiBusy;
+        var optAuto = document.createElement("option");
+        optAuto.value = "auto";
+        optAuto.textContent = "자동(3~6행)";
+        selAiRowCnt.appendChild(optAuto);
+        for (var rc = MIN_RISK_ROWS; rc <= MAX_AI_ROW_COUNT; rc++) {
+          var optRc = document.createElement("option");
+          optRc.value = String(rc);
+          optRc.textContent = rc + "행";
+          selAiRowCnt.appendChild(optRc);
+        }
+        selAiRowCnt.value = aiRowCount;
+        selAiRowCnt.addEventListener("change", function () {
+          aiRowCount = selAiRowCnt.value || "auto";
+          try {
+            localStorage.setItem(AI_ROW_COUNT_STORAGE_KEY, aiRowCount);
+          } catch (_) {}
+        });
+        secRisk.appendChild(selAiRowCnt);
+
+        if (aiBusy) {
+          var btnCancelAi = makeEl("button", "btn-secondary", "생성 취소");
+          btnCancelAi.type = "button";
+          btnCancelAi.addEventListener("click", function () {
+            aiCancelled = true;
+            aiBusy = false;
+            aiActiveTask = null;
+            aiProgressText = "";
+            render(container, ctx);
+          });
+          summaryLeft.appendChild(btnCancelAi);
+        }
+      }
+
+      if (aiProgressText) {
+        summaryLeft.appendChild(makeEl("span", "muted-inline", aiProgressText));
+      }
+
+      // 위험성평가 행 추가제거 [−][+] + 현재 행 수
+      var stepper = makeEl("div", "doc5-row-stepper");
+      stepper.appendChild(makeEl("span", "doc5-row-stepper-label", "추가제거"));
+      var btnDelRisk = makeEl("button", "btn-secondary doc5-row-stepper-btn", "−");
+      btnDelRisk.type = "button";
+      btnDelRisk.title = "마지막 행 삭제";
+      btnDelRisk.disabled = tbm.riskRows.length <= MIN_RISK_ROWS;
+      btnDelRisk.addEventListener("click", function () {
+        if (tbm.riskRows.length <= MIN_RISK_ROWS) return;
+        var lastRow = tbm.riskRows[tbm.riskRows.length - 1];
+        if (lastRow && (String(lastRow.item || "").trim() || String(lastRow.hazard || "").trim() || String(lastRow.type || "").trim() || String(lastRow.measure || "").trim())) {
+          backupRiskRows(tbm);
+        }
+        tbm.riskRows.pop();
+        ctx.onDayChange(day);
         render(container, ctx);
       });
-      stampLabel.appendChild(stampChk);
-      stampLabel.appendChild(document.createTextNode(" 결재 도장 표시"));
-      leftGroup.appendChild(stampLabel);
-
-      var btnAddRisk = makeEl("button", "btn-secondary", "+ 위험성평가 행 추가");
+      var rowCntBadge = makeEl("span", "doc5-row-count", tbm.riskRows.length + "행");
+      var btnAddRisk = makeEl("button", "btn-secondary doc5-row-stepper-btn", "+");
       btnAddRisk.type = "button";
+      btnAddRisk.title = "위험성평가 행 추가";
+      btnAddRisk.disabled = tbm.riskRows.length >= 12;
       btnAddRisk.addEventListener("click", function () {
+        if (tbm.riskRows.length >= 12) return;
         tbm.riskRows.push({ item: "", hazard: "", type: "", level: "", measure: "" });
         ctx.onDayChange(day);
         render(container, ctx);
       });
-      leftGroup.appendChild(btnAddRisk);
+      stepper.appendChild(btnDelRisk);
+      stepper.appendChild(rowCntBadge);
+      stepper.appendChild(btnAddRisk);
+      secRisk.appendChild(stepper);
 
       if (root.DayrepRiskPickerModal && root.DayrepRiskLibrary) {
         var btnPickLib = makeEl("button", "btn-secondary", "라이브러리에서 추가");
@@ -905,20 +1173,48 @@
             }
           });
         });
-        leftGroup.appendChild(btnPickLib);
+        secRisk.appendChild(btnPickLib);
       }
 
-      var btnDelRisk = makeEl("button", "btn-secondary", "마지막 행 삭제");
-      btnDelRisk.type = "button";
-      btnDelRisk.disabled = tbm.riskRows.length <= 4;
-      btnDelRisk.addEventListener("click", function () {
-        if (tbm.riskRows.length <= 4) return;
-        tbm.riskRows.pop();
-        ctx.onDayChange(day);
-        render(container, ctx);
-      });
-      leftGroup.appendChild(btnDelRisk);
+      var prevRiskRows = Array.isArray(ctx.prevRiskRows) ? ctx.prevRiskRows : [];
+      var prevRiskDate = String(ctx.prevRiskDate || "");
+      if (prevRiskRows.length > 0 && root.DayrepRiskLibrary) {
+        var shortPrev = /^\d{4}-\d{2}-\d{2}$/.test(prevRiskDate) ? prevRiskDate.slice(5) : "이전";
+        var btnImportPrev = makeEl(
+          "button",
+          "btn-secondary",
+          "전일(" + shortPrev + ") 위험성평가 가져오기(" + prevRiskRows.length + "행)"
+        );
+        btnImportPrev.type = "button";
+        btnImportPrev.disabled = aiBusy;
+        btnImportPrev.addEventListener("click", function () {
+          backupRiskRows(tbm);
+          tbm.riskRows = root.DayrepRiskLibrary.rowsFromPrev(prevRiskRows, MIN_RISK_ROWS);
+          ctx.onDayChange(day);
+          render(container, ctx);
+          if (ctx.showToast) {
+            ctx.showToast("전일 " + prevRiskRows.length + "행을 가져왔습니다. '이전 위험성평가 되돌리기'로 복구 가능", false);
+          }
+        });
+        secRisk.appendChild(btnImportPrev);
+      }
 
+      if (Array.isArray(tbm.riskRowsBackup) && tbm.riskRowsBackup.length > 0) {
+        var btnUndoRisk = makeEl("button", "btn-secondary", "이전 위험성평가 되돌리기");
+        btnUndoRisk.type = "button";
+        btnUndoRisk.addEventListener("click", function () {
+          tbm.riskRows = tbm.riskRowsBackup.map(function (r) {
+            return Object.assign({}, r);
+          });
+          tbm.riskRowsBackup = null;
+          ctx.onDayChange(day);
+          render(container, ctx);
+          if (ctx.showToast) ctx.showToast("이전 위험성평가로 되돌렸습니다.", false);
+        });
+        secRisk.appendChild(btnUndoRisk);
+      }
+
+      // [명단·기간 섹션]
       var btnLoadWorkers = makeEl("button", "btn-secondary", "명단 불러오기");
       btnLoadWorkers.type = "button";
       btnLoadWorkers.addEventListener("click", function () {
@@ -942,88 +1238,7 @@
         render(container, ctx);
         ctx.showToast(Math.min(30, list.length) + "명의 명단을 불러왔습니다.", false);
       });
-      leftGroup.appendChild(btnLoadWorkers);
-
-      if (root.DayrepAiPrompts) {
-        var isTableAiActive = aiActiveTask && aiActiveTask.type === "table";
-        var btnAiRisk = makeEl(
-          "button",
-          "btn-primary" + (isTableAiActive ? " btn-ai-active" : ""),
-          aiBusy ? "" : "AI로 위험성평가 생성"
-        );
-        btnAiRisk.type = "button";
-        btnAiRisk.disabled = aiBusy;
-        if (isTableAiActive) {
-          btnAiRisk.setAttribute("aria-busy", "true");
-          btnAiRisk.title = "생성 중…";
-          var spTable = makeEl("span", "ai-btn-spinner");
-          spTable.setAttribute("aria-hidden", "true");
-          btnAiRisk.appendChild(spTable);
-          btnAiRisk.appendChild(document.createTextNode(" AI 생성 중..."));
-        } else if (aiBusy) {
-          btnAiRisk.title = "다른 AI 작업 진행 중";
-          btnAiRisk.textContent = "AI 생성 중...";
-        }
-        btnAiRisk.addEventListener("click", function () {
-          runRiskGenerate(container, ctx, null);
-        });
-        leftGroup.appendChild(btnAiRisk);
-
-        var selAiRowCnt = document.createElement("select");
-        selAiRowCnt.className = "doc5-ai-row-select no-print";
-        selAiRowCnt.title = "AI가 생성할 위험성평가 행 수";
-        selAiRowCnt.disabled = aiBusy;
-        var optAuto = document.createElement("option");
-        optAuto.value = "auto";
-        optAuto.textContent = "자동(3~6행)";
-        selAiRowCnt.appendChild(optAuto);
-        for (var rc = 3; rc <= MAX_AI_ROW_COUNT; rc++) {
-          var optRc = document.createElement("option");
-          optRc.value = String(rc);
-          optRc.textContent = rc + "행";
-          selAiRowCnt.appendChild(optRc);
-        }
-        selAiRowCnt.value = aiRowCount;
-        selAiRowCnt.addEventListener("change", function () {
-          aiRowCount = selAiRowCnt.value || "auto";
-          try {
-            localStorage.setItem(AI_ROW_COUNT_STORAGE_KEY, aiRowCount);
-          } catch (_) {}
-        });
-        leftGroup.appendChild(selAiRowCnt);
-
-        if (aiBusy) {
-          var btnCancelAi = makeEl("button", "btn-secondary", "생성 취소");
-          btnCancelAi.type = "button";
-          btnCancelAi.addEventListener("click", function () {
-            aiCancelled = true;
-            aiBusy = false;
-            aiActiveTask = null;
-            aiProgressText = "";
-            render(container, ctx);
-          });
-          leftGroup.appendChild(btnCancelAi);
-        }
-      }
-
-      if (Array.isArray(tbm.riskRowsBackup) && tbm.riskRowsBackup.length > 0) {
-        var btnUndoRisk = makeEl("button", "btn-secondary", "이전 위험성평가 되돌리기");
-        btnUndoRisk.type = "button";
-        btnUndoRisk.addEventListener("click", function () {
-          tbm.riskRows = tbm.riskRowsBackup.map(function (r) {
-            return Object.assign({}, r);
-          });
-          tbm.riskRowsBackup = null;
-          ctx.onDayChange(day);
-          render(container, ctx);
-          if (ctx.showToast) ctx.showToast("이전 위험성평가로 되돌렸습니다.", false);
-        });
-        leftGroup.appendChild(btnUndoRisk);
-      }
-
-      if (aiProgressText) {
-        leftGroup.appendChild(makeEl("span", "muted-inline", aiProgressText));
-      }
+      secCrew.appendChild(btnLoadWorkers);
 
       if (ctx.onOpenBatch) {
         var btnBatch = makeEl("button", "btn-secondary", "기간 일괄 생성");
@@ -1031,7 +1246,7 @@
         btnBatch.addEventListener("click", function () {
           ctx.onOpenBatch();
         });
-        leftGroup.appendChild(btnBatch);
+        secCrew.appendChild(btnBatch);
       }
 
       if (ctx.onOpenManage) {
@@ -1040,17 +1255,29 @@
         btnManage.addEventListener("click", function () {
           ctx.onOpenManage();
         });
-        leftGroup.appendChild(btnManage);
+        secCrew.appendChild(btnManage);
       }
 
-      var rightGroup = makeEl("div", "toolbar-group");
+      // [인쇄 옵션 섹션]
+      var stampLabel = makeEl("label", "toolbar-check");
+      var stampChk = document.createElement("input");
+      stampChk.type = "checkbox";
+      stampChk.checked = showStamps;
+      stampChk.addEventListener("change", function () {
+        showStamps = stampChk.checked;
+        render(container, ctx);
+      });
+      stampLabel.appendChild(stampChk);
+      stampLabel.appendChild(document.createTextNode(" 결재 도장 표시"));
+      secPrint.appendChild(stampLabel);
+
       var blankLabel = makeEl("label", "toolbar-check");
       var blankChk = document.createElement("input");
       blankChk.type = "checkbox";
       blankChk.checked = blankDateOnPrint;
       blankLabel.appendChild(blankChk);
       blankLabel.appendChild(document.createTextNode(" 일자 비우고 인쇄"));
-      rightGroup.appendChild(blankLabel);
+      secPrint.appendChild(blankLabel);
 
       var offsetWrap = makeEl("span", "print-date-offset-wrap");
       offsetWrap.appendChild(makeEl("span", "muted-inline", "일자 이동(일)"));
@@ -1069,7 +1296,7 @@
 
       var previewSpan = makeEl("span", "print-date-preview");
       offsetWrap.appendChild(previewSpan);
-      rightGroup.appendChild(offsetWrap);
+      secPrint.appendChild(offsetWrap);
 
       function getScreenDateText(dateStr) {
         if (blankDateOnPrint && root.DayrepExport && typeof root.DayrepExport.formatBlankDateStr === "function") {
@@ -1122,6 +1349,7 @@
         syncDateOffsetUi();
       });
 
+      // [요약 줄 우측: 이 서류 인쇄]
       var btnPrint = makeEl("button", "btn-secondary", "이 서류 인쇄");
       btnPrint.type = "button";
       btnPrint.addEventListener("click", function () {
@@ -1138,11 +1366,110 @@
           window.print();
         }
       });
-      rightGroup.appendChild(btnPrint);
+      summaryRight.appendChild(btnPrint);
 
-      toolbar.appendChild(leftGroup);
-      toolbar.appendChild(rightGroup);
-      container.appendChild(toolbar);
+      // [하단 영역 섹션]
+      var currentBottomMode = getBottomMode(tbm);
+      var currentSignRows = getSignRows(tbm);
+      var segWrap = makeEl("div", "doc5-bottom-seg");
+      [
+        { id: "opinion", label: "근로자 의견청취" },
+        { id: "safetyEdu", label: "일일 안전교육 사항" }
+      ].forEach(function (opt) {
+        var active = currentBottomMode === opt.id;
+        var b = makeEl("button", "doc5-seg-btn" + (active ? " active" : ""), opt.label);
+        b.type = "button";
+        b.setAttribute("aria-pressed", active ? "true" : "false");
+        b.addEventListener("click", function () {
+          if (getBottomMode(tbm) === opt.id) return;
+          tbm.bottomMode = opt.id;
+          if (opt.id === "safetyEdu" && getSignRows(tbm) === 15) {
+            tbm.signRows = 12;
+            if (ctx.showToast) ctx.showToast("안전교육 사항 표시를 위해 서명란을 12행으로 조정했습니다.", false);
+          } else if (opt.id === "opinion" && ctx.showToast) {
+            ctx.showToast("근로자 의견청취로 전환했습니다 (서명란 행 수 유지).", false);
+          }
+          ctx.onDayChange(day);
+          render(container, ctx);
+        });
+        segWrap.appendChild(b);
+      });
+      secBottom.appendChild(segWrap);
+
+      var signLabel = makeEl("label", "doc5-sign-rows-label");
+      signLabel.appendChild(document.createTextNode("서명란 행 수(좌우 각): "));
+      var selSignRows = document.createElement("select");
+      selSignRows.className = "doc5-sign-rows-select";
+      for (var srOpt = 10; srOpt <= 15; srOpt++) {
+        var o = document.createElement("option");
+        o.value = String(srOpt);
+        o.textContent = srOpt + "행";
+        if (srOpt === currentSignRows) o.selected = true;
+        selSignRows.appendChild(o);
+      }
+      selSignRows.addEventListener("change", function () {
+        tbm.signRows = getSignRows({ signRows: selSignRows.value });
+        ctx.onDayChange(day);
+        render(container, ctx);
+      });
+      signLabel.appendChild(selSignRows);
+      secBottom.appendChild(signLabel);
+
+      var hiddenWorkersCnt = countHiddenWorkers(tbm, currentSignRows);
+      if (hiddenWorkersCnt > 0) {
+        secBottom.appendChild(
+          makeEl(
+            "span",
+            "doc5-hidden-worker-warn no-print",
+            "숨겨진 행에 입력된 근로자 " + hiddenWorkersCnt + "명 — 인쇄에서 제외됨"
+          )
+        );
+      }
+
+      if (currentBottomMode === "safetyEdu") {
+        var btnEditLabels = makeEl(
+          "button",
+          "btn-secondary doc5-edit-labels-btn" + (editingSafetyLabels ? " active" : ""),
+          editingSafetyLabels ? "머리글 편집 완료" : "머리글 편집"
+        );
+        btnEditLabels.type = "button";
+        btnEditLabels.addEventListener("click", function () {
+          editingSafetyLabels = !editingSafetyLabels;
+          resetLabelsArmed = false;
+          render(container, ctx);
+        });
+        secBottom.appendChild(btnEditLabels);
+
+        if (editingSafetyLabels) {
+          var btnResetLabels = makeEl(
+            "button",
+            "btn-secondary doc5-reset-labels-btn",
+            resetLabelsArmed ? "정말 기본값으로 복원?" : "기본값으로 되돌리기"
+          );
+          btnResetLabels.type = "button";
+          btnResetLabels.addEventListener("click", function () {
+            if (!resetLabelsArmed) {
+              resetLabelsArmed = true;
+              btnResetLabels.textContent = "정말 기본값으로 복원?";
+              return;
+            }
+            resetLabelsArmed = false;
+            if (tbm.safetyEdu && typeof tbm.safetyEdu === "object") {
+              delete tbm.safetyEdu.labels;
+            }
+            ctx.onDayChange(day);
+            render(container, ctx);
+            if (ctx.showToast) ctx.showToast("안전교육 사항 머리글을 기본값으로 되돌렸습니다.", false);
+          });
+          secBottom.appendChild(btnResetLabels);
+        }
+      }
+
+      summaryBar.appendChild(summaryLeft);
+      summaryBar.appendChild(summaryRight);
+      toolbarWrap.appendChild(summaryBar);
+      toolbarWrap.appendChild(tbBody);
+      container.appendChild(toolbarWrap);
 
       if (aiBusy) {
         var stickyBar = makeEl("div", "doc5-ai-sticky-bar no-print");
@@ -1195,7 +1522,7 @@
                 measure: r.measure || ""
               };
             });
-            while (mapped.length < 4) {
+            while (mapped.length < MIN_RISK_ROWS) {
               mapped.push({ item: "", hazard: "", type: "", level: "", measure: "" });
             }
             tbm.riskRows = mapped;
@@ -1569,6 +1896,7 @@
       rSection.className = "doc5-section-row";
       var thSec = makeEl("th", "", "금일 작업구간 및 내용");
       thSec.colSpan = 2;
+      appendHeaderAiButton(thSec, "table", "금일 위험성평가 전체 AI 생성 (행 수 선택)");
       rSection.appendChild(thSec);
       var tdSec = makeEl("td", "doc5-section-cell");
       tdSec.colSpan = 6;
@@ -1591,7 +1919,10 @@
       function appendHeaderAiButton(thEl, colKey, titleText) {
         if (!root.DayrepAiPrompts) return;
         var wrap = makeEl("div", "th-ai-wrap no-print");
-        var isHdrActive = aiActiveTask && aiActiveTask.type === "batch" && aiActiveTask.col === colKey;
+        var isHdrActive = aiActiveTask && (
+          (aiActiveTask.type === "batch" && aiActiveTask.col === colKey) ||
+          (colKey === "table" && aiActiveTask.type === "table")
+        );
         var btn = makeEl(
           "button",
           "btn-cell-ai-hdr" + (isHdrActive ? " btn-ai-active" : ""),
@@ -1687,6 +2018,9 @@
             var ta = document.createElement("textarea");
             ta.className = aiKind ? "doc5-risk-ta has-cell-ai" : "doc5-risk-ta";
             ta.value = row[field] || "";
+            if (!String(row[field] || "").trim() && prevRiskRows[rowIdx] && String(prevRiskRows[rowIdx][field] || "").trim()) {
+              ta.placeholder = String(prevRiskRows[rowIdx][field]);
+            }
             ta.addEventListener("input", function () {
               row[field] = ta.value;
               ctx.onDayChange(day);
@@ -1761,13 +2095,38 @@
               });
               td.appendChild(btnKeep);
             }
+            if (aiKind === "measure" && prevRiskRows[rowIdx] && root.DayrepRiskLibrary) {
+              var isRowEmptyForPrev = !String(row.item || "").trim() &&
+                !String(row.hazard || "").trim() &&
+                !String(row.type || "").trim() &&
+                !String(row.level || "").trim() &&
+                !String(row.measure || "").trim();
+              if (isRowEmptyForPrev) {
+                var btnPrevRow = makeEl("button", "btn-cell-keep no-print", "전일");
+                btnPrevRow.type = "button";
+                btnPrevRow.disabled = aiBusy;
+                btnPrevRow.title = "전일 같은 번호 행 내용을 이 행에 채웁니다";
+                btnPrevRow.addEventListener("click", function () {
+                  backupRiskRows(tbm);
+                  var filled = root.DayrepRiskLibrary.rowsFromPrev([prevRiskRows[rowIdx]], 1)[0];
+                  row.item = filled.item;
+                  row.hazard = filled.hazard;
+                  row.type = filled.type;
+                  row.level = filled.level;
+                  row.measure = filled.measure;
+                  ctx.onDayChange(day);
+                  render(container, ctx);
+                });
+                td.appendChild(btnPrevRow);
+              }
+            }
             if (aiKind === "measure") {
-              var isMinRows = tbm.riskRows.length <= 4;
+              var isMinRows = tbm.riskRows.length <= MIN_RISK_ROWS;
               var btnDelThis = makeEl("button", "btn-cell-del no-print", isMinRows ? "비우기" : "삭제");
               btnDelThis.type = "button";
               btnDelThis.disabled = aiBusy;
               btnDelThis.title = isMinRows
-                ? "최소 4행 유지: 이 행의 내용을 비웁니다"
+                ? "최소 " + MIN_RISK_ROWS + "행 유지: 이 행의 내용을 비웁니다"
                 : "이 행 삭제";
               btnDelThis.addEventListener("click", function () {
                 var hasRowContent = Boolean(
@@ -1779,7 +2138,7 @@
                 if (hasRowContent) {
                   backupRiskRows(tbm);
                 }
-                if (tbm.riskRows.length <= 4) {
+                if (tbm.riskRows.length <= MIN_RISK_ROWS) {
                   tbm.riskRows[rowIdx] = { item: "", hazard: "", type: "", level: "", measure: "" };
                 } else {
                   tbm.riskRows.splice(rowIdx, 1);
@@ -1838,7 +2197,7 @@
       });
       workerTable.appendChild(rWH);
 
-      for (var wi = 0; wi < 15; wi++) {
+      for (var wi = 0; wi < currentSignRows; wi++) {
         (function (leftIdx, rightIdx) {
           var tr = document.createElement("tr");
           tr.className = "doc5-worker-row";
@@ -1893,26 +2252,173 @@
         })(wi, wi + 15);
       }
 
-      // 하단 근로자 의견청취란
-      var rOp = document.createElement("tr");
-      rOp.className = "doc5-opinion-row";
-      var tdOp = makeEl("td", "doc5-opinion-cell");
-      tdOp.colSpan = 10;
-      tdOp.appendChild(
-        makeEl("div", "doc5-opinion-title", "* 근로자 의견청취 (현장 위험요인 제안 및 기타 건의사항)")
-      );
-      var taOp = document.createElement("textarea");
-      taOp.className = "doc5-opinion-ta";
-      taOp.value = tbm.opinion || "";
-      taOp.addEventListener("input", function () {
-        tbm.opinion = taOp.value;
-        ctx.onDayChange(day);
-      });
-      tdOp.appendChild(taOp);
-      rOp.appendChild(tdOp);
-      workerTable.appendChild(rOp);
+      if (currentBottomMode !== "safetyEdu") {
+        // 하단 근로자 의견청취란
+        var rOp = document.createElement("tr");
+        rOp.className = "doc5-opinion-row";
+        var tdOp = makeEl("td", "doc5-opinion-cell");
+        tdOp.colSpan = 10;
+        tdOp.appendChild(
+          makeEl("div", "doc5-opinion-title", "* 근로자 의견청취 (현장 위험요인 제안 및 기타 건의사항)")
+        );
+        var taOp = document.createElement("textarea");
+        taOp.className = "doc5-opinion-ta";
+        taOp.value = tbm.opinion || "";
+        taOp.addEventListener("input", function () {
+          tbm.opinion = taOp.value;
+          ctx.onDayChange(day);
+        });
+        tdOp.appendChild(taOp);
+        rOp.appendChild(tdOp);
+        workerTable.appendChild(rOp);
+        sheet.appendChild(workerTable);
+      } else {
+        sheet.appendChild(workerTable);
+        var seRead = (tbm.safetyEdu && typeof tbm.safetyEdu === "object") ? tbm.safetyEdu : {};
+        var seHz = (seRead.hazards && typeof seRead.hazards === "object") ? seRead.hazards : {};
+        var seLabels = getSafetyEduLabels(tbm);
 
-      sheet.appendChild(workerTable);
+        function saveLabelValue(fieldKey, rawVal, fallbackVal, subKey) {
+          var clean = String(rawVal || "").trim() || fallbackVal;
+          var seTarget = ensureSafetyEdu(tbm);
+          if (!seTarget.labels || typeof seTarget.labels !== "object") {
+            seTarget.labels = {};
+          }
+          if (subKey) {
+            if (!seTarget.labels.hazards || typeof seTarget.labels.hazards !== "object") {
+              seTarget.labels.hazards = {};
+            }
+            seTarget.labels.hazards[subKey] = clean;
+          } else {
+            seTarget.labels[fieldKey] = clean;
+          }
+          ctx.onDayChange(day);
+          return clean;
+        }
+
+        function makeLabelEditor(val, maxLen, className, onCommit) {
+          var inp = document.createElement("input");
+          inp.type = "text";
+          inp.className = "doc5-se-label-edit " + (className || "");
+          inp.maxLength = maxLen;
+          inp.value = val;
+          inp.addEventListener("change", function () {
+            var nextVal = onCommit(inp.value);
+            inp.value = nextVal;
+          });
+          return inp;
+        }
+
+        var seWrap = makeEl("div", "doc5-se-wrap");
+        var seTitle = makeEl("div", "doc5-se-title");
+        if (editingSafetyLabels) {
+          seTitle.appendChild(makeLabelEditor(seLabels.title, 40, "doc5-se-title-edit", function (v) {
+            return saveLabelValue("title", v, DEFAULT_SAFETY_EDU_LABELS.title);
+          }));
+          seTitle.appendChild(makeLabelEditor(seLabels.law, 40, "doc5-se-law-edit", function (v) {
+            return saveLabelValue("law", v, DEFAULT_SAFETY_EDU_LABELS.law);
+          }));
+        } else {
+          seTitle.appendChild(document.createTextNode(seLabels.title));
+          seTitle.appendChild(makeEl("span", "doc5-se-law", seLabels.law));
+        }
+        seWrap.appendChild(seTitle);
+
+        var seTable = makeEl("table", "doc5-se-table");
+        addColgroup(seTable, ["24%", "76%"]);
+        [
+          { key: "understanding", labelKey: "row1", label: seLabels.row1, defLabel: DEFAULT_SAFETY_EDU_LABELS.row1 },
+          { key: "sequence", labelKey: "row2", label: seLabels.row2, defLabel: DEFAULT_SAFETY_EDU_LABELS.row2 },
+          { key: "cautions", labelKey: "row3", label: seLabels.row3, defLabel: DEFAULT_SAFETY_EDU_LABELS.row3 }
+        ].forEach(function (rowDef) {
+          var trSe = document.createElement("tr");
+          var thSe = makeEl("th", "doc5-se-label", editingSafetyLabels ? "" : rowDef.label);
+          if (editingSafetyLabels) {
+            thSe.appendChild(makeLabelEditor(rowDef.label, 30, "", function (v) {
+              return saveLabelValue(rowDef.labelKey, v, rowDef.defLabel);
+            }));
+          }
+          trSe.appendChild(thSe);
+          var tdSe = makeEl("td", "doc5-se-cell");
+          var taSe = document.createElement("textarea");
+          taSe.className = "doc5-se-ta";
+          taSe.rows = 2;
+          taSe.value = String(seRead[rowDef.key] || "");
+          taSe.addEventListener("input", function () {
+            var seTarget = ensureSafetyEdu(tbm);
+            seTarget[rowDef.key] = taSe.value;
+            ctx.onDayChange(day);
+          });
+          tdSe.appendChild(taSe);
+          trSe.appendChild(tdSe);
+          seTable.appendChild(trSe);
+        });
+        seWrap.appendChild(seTable);
+
+        var seSubEl = makeEl("div", "doc5-se-subtitle", editingSafetyLabels ? "" : seLabels.hazardTitle);
+        if (editingSafetyLabels) {
+          seSubEl.appendChild(makeLabelEditor(seLabels.hazardTitle, 30, "", function (v) {
+            return saveLabelValue("hazardTitle", v, DEFAULT_SAFETY_EDU_LABELS.hazardTitle);
+          }));
+        }
+        seWrap.appendChild(seSubEl);
+        var hzTable = makeEl("table", "doc5-se-hazard-table");
+        addColgroup(hzTable, ["12.5%", "12.5%", "12.5%", "12.5%", "12.5%", "12.5%", "12.5%", "12.5%"]);
+        var rHzHead = document.createElement("tr");
+        var hzItems = [
+          { key: "fall", label: seLabels.hazards.fall, defLabel: DEFAULT_SAFETY_EDU_LABELS.hazards.fall },
+          { key: "pinch", label: seLabels.hazards.pinch, defLabel: DEFAULT_SAFETY_EDU_LABELS.hazards.pinch },
+          { key: "hit", label: seLabels.hazards.hit, defLabel: DEFAULT_SAFETY_EDU_LABELS.hazards.hit },
+          { key: "burn", label: seLabels.hazards.burn, defLabel: DEFAULT_SAFETY_EDU_LABELS.hazards.burn },
+          { key: "caught", label: seLabels.hazards.caught, defLabel: DEFAULT_SAFETY_EDU_LABELS.hazards.caught },
+          { key: "bump", label: seLabels.hazards.bump, defLabel: DEFAULT_SAFETY_EDU_LABELS.hazards.bump },
+          { key: "shock", label: seLabels.hazards.shock, defLabel: DEFAULT_SAFETY_EDU_LABELS.hazards.shock },
+          { key: "etc", label: seLabels.hazards.etc, defLabel: DEFAULT_SAFETY_EDU_LABELS.hazards.etc }
+        ];
+        hzItems.forEach(function (hi) {
+          var thHz = makeEl("th", "doc5-se-hz-head", editingSafetyLabels ? "" : hi.label);
+          if (editingSafetyLabels) {
+            thHz.appendChild(makeLabelEditor(hi.label, 8, "doc5-se-hz-edit", function (v) {
+              return saveLabelValue("hazards", v, hi.defLabel, hi.key);
+            }));
+          }
+          rHzHead.appendChild(thHz);
+        });
+        hzTable.appendChild(rHzHead);
+
+        var rHzBody = document.createElement("tr");
+        hzItems.forEach(function (hi) {
+          if (hi.key === "etc") {
+            var tdEtc = makeEl("td", "doc5-se-hz-cell doc5-se-etc-cell");
+            var inpEtc = document.createElement("input");
+            inpEtc.type = "text";
+            inpEtc.className = "doc5-se-etc-inp";
+            inpEtc.placeholder = "※직접작성";
+            inpEtc.value = String(seRead.etc || "");
+            inpEtc.addEventListener("input", function () {
+              var seTarget = ensureSafetyEdu(tbm);
+              seTarget.etc = inpEtc.value;
+              ctx.onDayChange(day);
+            });
+            tdEtc.appendChild(inpEtc);
+            rHzBody.appendChild(tdEtc);
+          } else {
+            var checked = Boolean(seHz[hi.key]);
+            var tdHz = makeEl("td", "doc5-se-hz-cell doc5-se-hz-toggle", checked ? "√" : "");
+            tdHz.setAttribute("data-hazard", hi.key);
+            tdHz.addEventListener("click", function () {
+              var seTarget = ensureSafetyEdu(tbm);
+              seTarget.hazards[hi.key] = !Boolean(seTarget.hazards[hi.key]);
+              tdHz.textContent = seTarget.hazards[hi.key] ? "√" : "";
+              ctx.onDayChange(day);
+            });
+            rHzBody.appendChild(tdHz);
+          }
+        });
+        hzTable.appendChild(rHzBody);
+        seWrap.appendChild(hzTable);
+        sheet.appendChild(seWrap);
+      }
       container.appendChild(sheet);
     }
 

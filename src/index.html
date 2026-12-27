@@ -10,24 +10,37 @@
   <div class="app-layout">
     <aside class="sidebar">
       <div class="sidebar-brand">
-        <h1>일일서류</h1>
+        <div class="sidebar-brand-row">
+          <h1>일일서류</h1>
+          <button id="btn-sidebar-extlinks" type="button" class="btn-secondary btn-extlinks no-print" title="외부 프로그램·파일·폴더·URL·이미지 바로가기 관리">외부앱</button>
+        </div>
         <span class="brand-sub">안전서류 작성·백업</span>
       </div>
 
-      <div class="sidebar-quick">
+      <div id="app-mode-switch" class="app-mode-switch no-print" role="tablist" aria-label="서류 모드 전환">
+        <button type="button" class="app-mode-btn active" role="tab" aria-selected="true" data-mode="daily">일일 서류</button>
+        <button type="button" class="app-mode-btn" role="tab" aria-selected="false" data-mode="periodic">주기별 서류</button>
+      </div>
+
+      <div id="sidebar-quick" class="sidebar-quick">
         <button id="btn-sidebar-today" type="button" class="btn-primary btn-full">오늘 날짜로 이동</button>
+        <button id="btn-sidebar-worknote" type="button" class="btn-secondary btn-full">작업사항 입력</button>
       </div>
 
       <nav class="sidebar-nav" aria-label="서류 및 메뉴">
-        <div class="nav-group-label">일일 서류 5종</div>
-        <button type="button" class="nav-item active" data-tab="doc1">① 안전교육일지</button>
-        <button type="button" class="nav-item" data-tab="doc2">② T.B.M 사진대지</button>
-        <button type="button" class="nav-item" data-tab="doc3">③ 안전 순회 점검표</button>
-        <button type="button" class="nav-item" data-tab="doc4">④ 무인 타워크레인 점검일지</button>
-        <button type="button" class="nav-item" data-tab="doc5">⑤ T.B.M 일지</button>
+        <div class="nav-group-label" data-mode-group="daily">일일 서류 5종</div>
+        <button type="button" class="nav-item active" data-tab="doc1" data-mode-group="daily">① 안전교육일지</button>
+        <button type="button" class="nav-item" data-tab="doc2" data-tabs="doc2 doc5" data-mode-group="daily">② T.B.M 사진대지·일지</button>
+        <button type="button" class="nav-item" data-tab="doc3" data-mode-group="daily">③ 안전 순회 점검표</button>
+        <button type="button" class="nav-item" data-tab="doc4" data-mode-group="daily">④ 무인 타워크레인 점검일지</button>
+
+        <div class="nav-group-label hidden" data-mode-group="periodic">주기별 서류</div>
+        <button type="button" class="nav-item hidden" data-tab="sc-cost" data-mode-group="periodic">산업안전보건관리비</button>
+
+        <div id="extlinks-nav-group" class="extlinks-nav-group hidden no-print"></div>
 
         <div class="nav-group-label">관리</div>
-        <button type="button" class="nav-item" data-tab="archive">보관함</button>
+        <button type="button" class="nav-item" data-tab="archive" data-mode-group="daily">보관함</button>
         <button type="button" class="nav-item" data-tab="settings">설정</button>
         <button type="button" class="nav-item" data-tab="guide">사용 가이드</button>
       </nav>
@@ -41,7 +54,7 @@
 
     <div class="main-area">
       <header class="topbar">
-        <div class="date-controls">
+        <div id="date-controls" class="date-controls">
           <button id="btn-prev-day" type="button" class="btn-icon" title="전날">◀</button>
           <input id="date-picker" type="date" aria-label="작업 날짜">
           <button id="btn-next-day" type="button" class="btn-icon" title="다음날">▶</button>
@@ -62,6 +75,7 @@
       </header>
 
       <main class="content-pane">
+        <div id="tbm-switch" class="tbm-switch hidden no-print" role="tablist" aria-label="T.B.M 보기 전환"></div>
         <!-- ① 안전교육일지 -->
         <section id="view-doc1" class="view-section"></section>
 
@@ -82,6 +96,25 @@
 
         <!-- 사용 가이드 -->
         <section id="view-guide" class="view-section hidden"></section>
+
+        <!-- 주기별: 산업안전보건관리비 -->
+        <section id="view-sc-cost" class="view-section hidden no-print">
+          <div class="card sc-import-banner">
+            <div class="sc-banner-head">
+              <h2>산업안전보건관리비 사용내역서</h2>
+              <span id="sc-storage-status" class="sc-storage-status muted">주기별 저장소 상태 확인 중...</span>
+            </div>
+            <div id="sc-import-actions" class="sc-import-actions hidden">
+              <button id="btn-sc-import" type="button" class="btn-primary">기존 SafetyCash 데이터 가져오기</button>
+              <span id="sc-import-hint" class="muted"></span>
+            </div>
+            <div id="sc-import-result" class="sc-import-result hidden"></div>
+          </div>
+          <div id="sc-workspace" class="sc-workspace"></div>
+        </section>
+
+        <!-- 사용자 상위탭 외부앱 런처 -->
+        <section id="view-ext-launcher" class="view-section hidden no-print"></section>
 
         <!-- 자리표시 -->
         <section id="view-placeholder" class="view-section hidden">
@@ -105,6 +138,112 @@
           </div>
 
           <div class="settings-grid">
+            <div id="settings-ai-card" class="card card-wide settings-ai-card">
+              <div class="card-head-row">
+                <h3 class="settings-ai-title"><span aria-hidden="true">⚡</span> AI 연결 설정 <span class="ai-important-badge">중요</span></h3>
+                <button id="btn-test-ai" type="button" class="btn-secondary">연결 테스트</button>
+              </div>
+              <div id="ai-privacy-notice" class="ai-notice">로컬/내부 실행 방식입니다.</div>
+              <div class="form-grid" style="margin-top: 10px;">
+                <label class="field">
+                  <span>AI 엔진 선택</span>
+                  <select id="set-ai-engine">
+                    <option value="hermes">Hermes (로컬, 기본)</option>
+                    <option value="lmstudio">LM Studio (로컬 OpenAI 호환)</option>
+                    <option value="opencode">OpenCode (OpenAI 호환)</option>
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="gemini">Gemini</option>
+                    <option value="openrouter">OpenRouter</option>
+                    <option value="ollama">Ollama / Llama (로컬)</option>
+                    <option value="claude_cli">Claude Code CLI (claude 명령)</option>
+                    <option value="claude_mcp">Claude MCP (Claude 앱이 도구로 직접 입력)</option>
+                  </select>
+                </label>
+                <div id="ai-engine-status-box" class="field">
+                  <span>엔진 상태</span>
+                  <div id="ai-engine-badge" class="ai-engine-badge">실동작 가능 (DR-7)</div>
+                </div>
+              </div>
+
+              <div id="ai-hermes-fields" class="form-grid" style="margin-top: 10px;">
+                <label class="field" style="grid-column: 1 / -1;">
+                  <span>Hermes Endpoint</span>
+                  <input id="set-ai-hermes-ep" type="text" placeholder="http://127.0.0.1:7860/api/generate">
+                </label>
+              </div>
+
+              <div id="ai-compat-fields" class="form-grid hidden" style="margin-top: 10px;">
+                <label class="field">
+                  <span id="ai-baseurl-label">Base URL</span>
+                  <input id="set-ai-baseurl" type="text" placeholder="http://localhost:1234/v1">
+                </label>
+                <div class="field">
+                  <span>Model</span>
+                  <div class="dir-row">
+                    <input id="set-ai-model" type="text" list="ai-model-suggestions" placeholder="local-model" style="flex:1;">
+                    <datalist id="ai-model-suggestions"></datalist>
+                    <label id="lbl-models-free" class="batch-check-label hidden" title="이름이 -free/:free 로 끝나는 모델만 표시"><input id="chk-models-free-only" type="checkbox" title="이름이 -free/:free 로 끝나는 모델만 표시"><span>무료만</span></label>
+                    <button id="btn-fetch-models" type="button" class="btn-secondary hidden">목록 불러오기</button>
+                  </div>
+                  <div id="ai-model-picker-panel" class="ai-model-picker-panel hidden">
+                    <div class="ai-model-picker-head">
+                      <span id="ai-model-picker-status" class="ai-model-picker-status"></span>
+                      <button id="btn-close-model-picker" type="button" class="btn-secondary ai-model-picker-close">닫기</button>
+                    </div>
+                    <input id="ai-model-picker-search" type="text" class="ai-model-picker-search" placeholder="모델 이름 검색…">
+                    <div id="ai-model-picker-list" class="ai-model-picker-list" role="listbox" aria-label="불러온 모델 목록"></div>
+                  </div>
+                </div>
+                <div id="ai-key-row" class="field" style="grid-column: 1 / -1;">
+                  <span>API Key (secrets.json 별도 암호화/분리 저장 — settings.json 미저장)</span>
+                  <div class="dir-row">
+                    <code id="set-ai-key-masked">미등록</code>
+                    <input id="set-ai-key-input" type="password" placeholder="새 API 키 입력 후 '키 저장'" style="flex:1;">
+                    <button id="btn-save-ai-key" type="button" class="btn-secondary">키 저장</button>
+                    <button id="btn-del-ai-key" type="button" class="btn-danger">키 삭제</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="ai-mcp-fields" class="hidden" style="margin-top: 10px;">
+                <p class="muted">아래 "Claude MCP 연동 안내" 카드의 <code>.mcp.json</code> 스니펫을 복사해 Claude Code에 등록하세요.</p>
+              </div>
+
+              <p id="ai-test-result" class="status-msg" aria-live="polite"></p>
+
+              <details id="set-feature-engines-box" class="ai-feature-engines-box">
+                <summary>기능별 AI 엔진 지정 (선택 — 비우면 위 기본 엔진 사용)</summary>
+                <p class="muted" style="margin:6px 0 8px;">특정 기능만 다른 엔진을 쓰고 싶을 때 선택하세요. 모델과 API 키는 위 엔진별 설정을 공용으로 사용합니다.</p>
+                <div class="ai-fe-grid">
+                  <label class="field">
+                    <span>교육내용 생성 (①)</span>
+                    <select id="set-fe-edu" data-fe-key="edu"></select>
+                    <small id="set-fe-hint-edu" class="muted ai-fe-hint"></small>
+                  </label>
+                  <label class="field">
+                    <span>위험성평가 생성·보조 (⑤)</span>
+                    <select id="set-fe-risk" data-fe-key="risk"></select>
+                    <small id="set-fe-hint-risk" class="muted ai-fe-hint"></small>
+                  </label>
+                  <label class="field">
+                    <span>기간 일괄 생성 (⑤)</span>
+                    <select id="set-fe-batch" data-fe-key="batch"></select>
+                    <small id="set-fe-hint-batch" class="muted ai-fe-hint"></small>
+                  </label>
+                  <label class="field">
+                    <span>AI 도우미 채팅</span>
+                    <select id="set-fe-assistant" data-fe-key="assistant"></select>
+                    <small id="set-fe-hint-assistant" class="muted ai-fe-hint"></small>
+                  </label>
+                  <label class="field">
+                    <span>주기별 서류 AI 인식 (이미지)</span>
+                    <select id="set-fe-periodic_ai" data-fe-key="periodic_ai"></select>
+                    <small id="set-fe-hint-periodic_ai" class="muted ai-fe-hint"></small>
+                  </label>
+                </div>
+              </details>
+            </div>
+
             <div class="card">
               <h3>데이터 폴더 및 추가 백업</h3>
               <p class="muted">모든 설정, 도장 이미지, 날짜별 서류(JSON/사진/PDF)가 저장되는 경로입니다.</p>
@@ -128,11 +267,46 @@
               <div class="form-grid">
                 <label class="field">
                   <span>현장명</span>
-                  <input id="set-site-name" type="text" placeholder="예: OO역세권 도시시설물 공사">
+                  <input id="set-site-name" type="text" placeholder="예: 검암역세권 도시시설물 공사">
+                </label>
+                <div class="field">
+                  <span>날씨 지역명 검색</span>
+                  <div class="dir-row">
+                    <input id="set-weather-search" type="text" placeholder="예: 인천 서구, 서울 강남구">
+                    <button id="btn-weather-search" type="button" class="btn-secondary">검색</button>
+                  </div>
+                  <div id="set-weather-results" class="weather-search-results hidden"></div>
+                </div>
+                <label class="field">
+                  <span>날씨 기준 위치 (지명)</span>
+                  <input id="set-weather-place" type="text" placeholder="인천시 서해구 검암동">
                 </label>
                 <label class="field">
+                  <span>날씨 위도 (Lat, -90~90)</span>
+                  <input id="set-weather-lat" type="number" step="0.0001" min="-90" max="90" placeholder="37.5695">
+                </label>
+                <label class="field">
+                  <span>날씨 경도 (Lon, -180~180)</span>
+                  <input id="set-weather-lon" type="number" step="0.0001" min="-180" max="180" placeholder="126.6745">
+                </label>
+                <div class="field">
+                  <span>작업현황 서버 주소</span>
+                  <div class="dir-row">
+                    <input id="set-dashboard-url" type="text" placeholder="http://localhost:3000">
+                    <button id="btn-dashboard-ping" type="button" class="btn-secondary">연결 테스트</button>
+                  </div>
+                  <div id="set-dashboard-status" class="dashboard-ping-status muted"></div>
+                </div>
+                <div class="field">
+                  <label class="toolbar-check">
+                    <input id="set-dashboard-auto" type="checkbox">
+                    <span>연결되어 있으면 작업일보 자동 불러오기</span>
+                  </label>
+                  <div class="muted" style="font-size: 11.5px; margin-top: 3px;">오늘 날짜를 열 때, 작업일보 칸이 비어 있으면 서버의 오늘 작업을 채웁니다. 이미 입력한 내용은 덮어쓰지 않습니다.</div>
+                </div>
+                <label class="field">
                   <span>회사명</span>
-                  <input id="set-company-name" type="text" placeholder="예: (주)바림건설">
+                  <input id="set-company-name" type="text" placeholder="예: (주)예시건설">
                 </label>
                 <label class="field">
                   <span>안전관리자 성명</span>
@@ -200,7 +374,7 @@
               <div class="form-grid">
                 <label class="field">
                   <span>공사명 (미입력 시 현장명 사용)</span>
-                  <input id="set-const-project" type="text" placeholder="예: OO역세권 보도육교 설치공사">
+                  <input id="set-const-project" type="text" placeholder="예: 검암역세권 보도육교 설치공사">
                 </label>
                 <label class="field">
                   <span>계절 / 기상 메모</span>
@@ -240,71 +414,6 @@
                 </thead>
                 <tbody id="schedule-tbody"></tbody>
               </table>
-            </div>
-
-            <div class="card card-wide">
-              <div class="card-head-row">
-                <h3>AI 연결 설정</h3>
-                <button id="btn-test-ai" type="button" class="btn-secondary">연결 테스트</button>
-              </div>
-              <div id="ai-privacy-notice" class="ai-notice">로컬/내부 실행 방식입니다.</div>
-              <div class="form-grid" style="margin-top: 10px;">
-                <label class="field">
-                  <span>AI 엔진 선택</span>
-                  <select id="set-ai-engine">
-                    <option value="hermes">Hermes (로컬, 기본)</option>
-                    <option value="lmstudio">LM Studio (로컬 OpenAI 호환)</option>
-                    <option value="opencode">OpenCode (OpenAI 호환)</option>
-                    <option value="deepseek">DeepSeek</option>
-                    <option value="gemini">Gemini</option>
-                    <option value="openrouter">OpenRouter</option>
-                    <option value="ollama">Ollama / Llama (로컬)</option>
-                    <option value="claude_cli">Claude Code CLI (claude 명령)</option>
-                    <option value="claude_mcp">Claude MCP (Claude 앱이 도구로 직접 입력)</option>
-                  </select>
-                </label>
-                <div id="ai-engine-status-box" class="field">
-                  <span>엔진 상태</span>
-                  <div id="ai-engine-badge" class="ai-engine-badge">실동작 가능 (DR-7)</div>
-                </div>
-              </div>
-
-              <div id="ai-hermes-fields" class="form-grid" style="margin-top: 10px;">
-                <label class="field" style="grid-column: 1 / -1;">
-                  <span>Hermes Endpoint</span>
-                  <input id="set-ai-hermes-ep" type="text" placeholder="http://127.0.0.1:7860/api/generate">
-                </label>
-              </div>
-
-              <div id="ai-compat-fields" class="form-grid hidden" style="margin-top: 10px;">
-                <label class="field">
-                  <span id="ai-baseurl-label">Base URL</span>
-                  <input id="set-ai-baseurl" type="text" placeholder="http://localhost:1234/v1">
-                </label>
-                <label class="field">
-                  <span>Model</span>
-                  <div class="dir-row">
-                    <input id="set-ai-model" type="text" list="ai-model-suggestions" placeholder="local-model" style="flex:1;">
-                    <datalist id="ai-model-suggestions"></datalist>
-                    <button id="btn-fetch-models" type="button" class="btn-secondary hidden">목록 불러오기</button>
-                  </div>
-                </label>
-                <div id="ai-key-row" class="field" style="grid-column: 1 / -1;">
-                  <span>API Key (secrets.json 별도 암호화/분리 저장 — settings.json 미저장)</span>
-                  <div class="dir-row">
-                    <code id="set-ai-key-masked">미등록</code>
-                    <input id="set-ai-key-input" type="password" placeholder="새 API 키 입력 후 '키 저장'" style="flex:1;">
-                    <button id="btn-save-ai-key" type="button" class="btn-secondary">키 저장</button>
-                    <button id="btn-del-ai-key" type="button" class="btn-danger">키 삭제</button>
-                  </div>
-                </div>
-              </div>
-
-              <div id="ai-mcp-fields" class="hidden" style="margin-top: 10px;">
-                <p class="muted">아래 "Claude MCP 연동 안내" 카드의 <code>.mcp.json</code> 스니펫을 복사해 Claude Code에 등록하세요.</p>
-              </div>
-
-              <p id="ai-test-result" class="status-msg" aria-live="polite"></p>
             </div>
 
             <div class="card card-wide">
@@ -400,6 +509,8 @@
 
   <div id="print-all-container" class="print-all-container"></div>
   <div id="batch-modal-root" class="hidden no-print"></div>
+  <div id="worknote-root" class="hidden no-print"></div>
+  <div id="assistant-root" class="assistant-root no-print"></div>
 
   <script src="js/schedule.js"></script>
   <script src="js/carryover.js"></script>
@@ -415,8 +526,20 @@
   <script src="js/export.js"></script>
   <script src="js/archive.js"></script>
   <script src="js/batch.js"></script>
+  <script src="js/ai_models.js"></script>
   <script src="js/settings.js"></script>
   <script src="js/guide.js"></script>
+  <script src="js/assistant_core.js"></script>
+  <script src="js/assistant.js"></script>
+  <script src="js/worknote.js"></script>
+  <script src="js/sc_api.js"></script>
+  <script src="js/sc_items.js"></script>
+  <script src="js/sc_photos.js"></script>
+  <script src="js/sc_evidence.js"></script>
+  <script src="js/sc_pages.js"></script>
+  <script src="js/sc_ai.js"></script>
+  <script src="js/sc_cost.js"></script>
+  <script src="js/extlinks.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

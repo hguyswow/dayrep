@@ -182,6 +182,38 @@ function runTests() {
   const repeatDiff = rl.diffChangedCompleteRows(editedRows, editedDiff.nextBaseline);
   assert.strictEqual(repeatDiff.changedRows.length, 0);
 
+  // DR-49: pickPrevRiskRows (빈 행 제외, 8행 상한, tbmLog 없음 -> []) 및 rowsFromPrev (최소 4행 보충, 레벨 정규화)
+  assert.deepStrictEqual(rl.pickPrevRiskRows(null, 8), []);
+  assert.deepStrictEqual(rl.pickPrevRiskRows({}, 8), []);
+  const manyPrev = Array.from({ length: 10 }, (_, i) => ({
+    item: "장비" + (i + 1),
+    hazard: "요인" + (i + 1),
+    type: "협착",
+    level: i % 2 === 0 ? "상" : "잘못됨",
+    measure: "대책" + (i + 1)
+  }));
+  manyPrev.unshift({ item: "", hazard: "", type: "", level: "중", measure: "빈행무시" });
+  const pickedPrev = rl.pickPrevRiskRows({ tbmLog: { riskRows: manyPrev } }, 8);
+  assert.strictEqual(pickedPrev.length, 8);
+  assert.strictEqual(pickedPrev[0].item, "장비1");
+
+  const paddedMin2 = rl.rowsFromPrev([
+    { item: "크레인", hazard: "낙하", type: "떨어짐", level: "invalid", measure: "통제" }
+  ]);
+  assert.strictEqual(paddedMin2.length, 2);
+  assert.strictEqual(paddedMin2[0].level, "중");
+  assert.strictEqual(paddedMin2[1].item, "");
+
+  const padded = rl.rowsFromPrev([
+    { item: "크레인", hazard: "낙하", type: "떨어짐", level: "invalid", measure: "통제" },
+    { item: "용접기", hazard: "화재", type: "화재", level: "하", measure: "소화기" }
+  ], 4);
+  assert.strictEqual(padded.length, 4);
+  assert.strictEqual(padded[0].level, "중");
+  assert.strictEqual(padded[1].level, "하");
+  assert.strictEqual(padded[2].item, "");
+  assert.strictEqual(padded[3].item, "");
+
   console.log("risk_library.test.js: all tests passed");
 }
 

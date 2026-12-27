@@ -14,18 +14,38 @@
     return node;
   }
 
-  function formatNumberedLines(rawText) {
+  function formatBarLines(rawText) {
     var lines = String(rawText || "").split(/\r?\n/);
     var out = [];
-    var num = 1;
     for (var i = 0; i < lines.length; i++) {
       var trimmed = lines[i].trim();
       if (!trimmed) continue;
-      var stripped = trimmed.replace(/^\d+\.\s*/, "");
-      out.push(num + ". " + stripped);
-      num += 1;
+      var stripped = trimmed
+        .replace(/^\d+\s*[.)]\s*/, "")
+        .replace(/^[-*•]\s+/, "")
+        .trim();
+      if (stripped) {
+        out.push("- " + stripped);
+      }
     }
     return out.join("\n");
+  }
+
+  function fitTextareaFont(ta, maxPt, minPt) {
+    if (!ta) return;
+    var maxSize = Number.isFinite(maxPt) ? maxPt : 9.5;
+    var minSize = Number.isFinite(minPt) ? minPt : 6.5;
+    ta.style.overflowY = "hidden";
+    var size = maxSize;
+    ta.style.fontSize = size + "pt";
+    while (size > minSize && ta.clientHeight > 0 && ta.scrollHeight > ta.clientHeight) {
+      size = Math.round((size - 0.5) * 10) / 10;
+      if (size < minSize) size = minSize;
+      ta.style.fontSize = size + "pt";
+    }
+    if (ta.clientHeight > 0 && ta.scrollHeight > ta.clientHeight) {
+      ta.style.overflowY = "auto";
+    }
   }
 
   function createDoc1Controller() {
@@ -54,9 +74,9 @@
         return;
       }
 
-      var aiCfg = settings.ai || {};
-      var engine = aiCfg.engine || "hermes";
-      var ep = (aiCfg.endpoints && aiCfg.endpoints[engine]) || {};
+      var resolved = root.DayrepCarryover.resolveAiEngine(settings, "edu");
+      var engine = resolved.engine;
+      var ep = { baseUrl: resolved.baseUrl, model: resolved.model };
 
       var prompt = root.DayrepAiPrompts.buildEduPrompt(settings, {
         date: day.date,
@@ -85,7 +105,7 @@
           engine: engine,
           prompt: prompt,
           options: {
-            endpoint: aiCfg.hermesEndpoint || "",
+            endpoint: resolved.endpoint || "",
             baseUrl: ep.baseUrl || "",
             model: ep.model || "",
             temperature: 0.5
@@ -170,14 +190,28 @@
       stampLabel.appendChild(document.createTextNode(" 결재 도장 표시"));
       leftGroup.appendChild(stampLabel);
 
-      var btnRenumber = makeEl("button", "btn-secondary", "교육내용 번호 정렬");
+      var btnRenumber = makeEl("button", "btn-secondary", "교육내용 줄 정리(-)");
       btnRenumber.type = "button";
       btnRenumber.addEventListener("click", function () {
-        edu.contents = formatNumberedLines(edu.contents);
+        edu.contents = formatBarLines(edu.contents);
         ctx.onDayChange(day);
         render(container, ctx);
       });
       leftGroup.appendChild(btnRenumber);
+
+      var isWorkCenter = edu.workAlign === "center";
+      var btnWorkAlign = makeEl(
+        "button",
+        "btn-secondary",
+        "투입공종 정렬: " + (isWorkCenter ? "가운데" : "좌측")
+      );
+      btnWorkAlign.type = "button";
+      btnWorkAlign.addEventListener("click", function () {
+        edu.workAlign = edu.workAlign === "center" ? "left" : "center";
+        ctx.onDayChange(day);
+        render(container, ctx);
+      });
+      leftGroup.appendChild(btnWorkAlign);
 
       if (edu.contentsBackup) {
         var btnUndoAi = makeEl("button", "btn-secondary", "이전 교육내용 되돌리기");
@@ -229,48 +263,22 @@
         container.appendChild(warnBar);
       }
 
-      // 당일 작업일보/장비 메모 입력 패널 (.no-print)
+      // 당일 작업일보/장비 메모 안내 (.no-print, DR-50: 사이드바 "작업사항 입력"에서 입력)
       if (!day.siteContext) {
         day.siteContext = { dailyReportText: "", workEquipmentMemo: "" };
       }
-      var ctxDetails = document.createElement("details");
-      ctxDetails.className = "ai-site-context-box no-print";
-      var ctxSummary = makeEl(
-        "summary",
-        "ai-site-context-summary",
-        "당일 작업일보 · 투입장비 메모 (AI 교육내용 생성 참고용)"
+      var reportLen = String(day.siteContext.dailyReportText || "").trim().length;
+      var hasEquipMemo = Boolean(String(day.siteContext.workEquipmentMemo || "").trim());
+      var worknoteHint = makeEl(
+        "div",
+        "doc1-worknote-hint no-print",
+        "작업일보·투입장비 입력은 왼쪽 '작업사항 입력' 버튼에서 합니다 (입력됨: 작업일보 " +
+          reportLen +
+          "자 / 장비메모 " +
+          (hasEquipMemo ? "있음" : "없음") +
+          ")"
       );
-      ctxDetails.appendChild(ctxSummary);
-
-      var ctxBody = makeEl("div", "ai-site-context-body");
-      var equipLabel = makeEl("label", "field");
-      equipLabel.appendChild(makeEl("span", "", "당일 투입공종/장비 메모"));
-      var equipInp = document.createElement("input");
-      equipInp.type = "text";
-      equipInp.value = day.siteContext.workEquipmentMemo || "";
-      equipInp.placeholder = "예: 25톤 카고크레인, 고소작업대, 용접기";
-      equipInp.addEventListener("input", function () {
-        day.siteContext.workEquipmentMemo = equipInp.value;
-        ctx.onDayChange(day);
-      });
-      equipLabel.appendChild(equipInp);
-
-      var reportLabel = makeEl("label", "field");
-      reportLabel.appendChild(makeEl("span", "", "당일 작업일보 텍스트 (붙여넣기)"));
-      var reportTa = document.createElement("textarea");
-      reportTa.rows = 3;
-      reportTa.value = day.siteContext.dailyReportText || "";
-      reportTa.placeholder = "금일 작업일보 또는 작업지시 내용을 붙여넣으세요.";
-      reportTa.addEventListener("input", function () {
-        day.siteContext.dailyReportText = reportTa.value;
-        ctx.onDayChange(day);
-      });
-      reportLabel.appendChild(reportTa);
-
-      ctxBody.appendChild(equipLabel);
-      ctxBody.appendChild(reportLabel);
-      ctxDetails.appendChild(ctxBody);
-      container.appendChild(ctxDetails);
+      container.appendChild(worknoteHint);
 
       // AI 옵션 창 (.no-print, 교육내용 헤더 AI 버튼 클릭 시 열림)
       if (aiOptionsOpen && root.DayrepAiPrompts) {
@@ -316,7 +324,7 @@
         optHead.appendChild(optBtns);
         optBox.appendChild(optHead);
 
-        var activeEngine = (settings.ai && settings.ai.engine) || "hermes";
+        var activeEngine = root.DayrepCarryover.resolveAiEngine(settings, "edu").engine;
         var isExtEngine = ["opencode", "deepseek", "gemini", "openrouter", "hermes"].indexOf(activeEngine) !== -1;
         if (isExtEngine) {
           var noticeText = activeEngine === "hermes"
@@ -655,11 +663,12 @@
       tdWork.rowSpan = 2;
       tdWork.colSpan = 2;
       var workTa = document.createElement("textarea");
-      workTa.className = "sheet-textarea work-textarea";
+      workTa.className = "sheet-textarea work-textarea" + (edu.workAlign === "center" ? " align-center" : "");
       workTa.value = edu.workType || "";
       workTa.placeholder = "투입공종 입력";
       workTa.addEventListener("input", function () {
         edu.workType = workTa.value;
+        fitTextareaFont(workTa, 9.5, 6.5);
         ctx.onDayChange(day);
       });
       tdWork.appendChild(workTa);
@@ -982,6 +991,7 @@
 
       sheet.appendChild(mainTable);
       container.appendChild(sheet);
+      fitTextareaFont(workTa, 9.5, 6.5);
     }
 
     return {

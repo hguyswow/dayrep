@@ -1,5 +1,10 @@
 mod ai;
+mod dashboard;
+mod extlinks;
+mod gift;
+mod periodic;
 mod storage;
+mod weather;
 
 use ai::{AiOptions, AiResponse};
 use serde_json::Value;
@@ -147,6 +152,59 @@ async fn export_pdf(app: tauri::AppHandle, date: String, html: String) -> Result
 }
 
 #[tauri::command]
+fn ext_links_load(app: tauri::AppHandle) -> Result<Value, String> {
+    let data_dir = current_data_dir(&app)?;
+    extlinks::load_ext_links_value(&data_dir)
+}
+
+#[tauri::command]
+fn ext_links_save(
+    app: tauri::AppHandle,
+    tabs: Option<Vec<extlinks::ExtTab>>,
+    items: Vec<extlinks::ExtLinkItem>,
+) -> Result<extlinks::ExtLinksFile, String> {
+    let data_dir = current_data_dir(&app)?;
+    extlinks::save_ext_links(&data_dir, tabs.unwrap_or_default(), items)
+}
+
+#[tauri::command]
+fn ext_links_launch(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let data_dir = current_data_dir(&app)?;
+    extlinks::launch_ext_link(&data_dir, &id)
+}
+
+#[tauri::command]
+fn ext_links_read_image(app: tauri::AppHandle, id: String) -> Result<PhotoData, String> {
+    let data_dir = current_data_dir(&app)?;
+    extlinks::read_ext_link_image(&data_dir, &id)
+}
+
+#[tauri::command]
+async fn ext_links_pick(kind: String) -> Result<Option<String>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(move || match kind.trim() {
+        "folder" => rfd::FileDialog::new()
+            .set_title("폴더 선택")
+            .pick_folder(),
+        "app" => rfd::FileDialog::new()
+            .set_title("실행 파일 선택")
+            .add_filter("실행 파일", &["exe", "lnk", "bat"])
+            .pick_file(),
+        "image" => rfd::FileDialog::new()
+            .set_title("이미지 파일 선택")
+            .add_filter("이미지 파일", &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
+            .pick_file(),
+        "file" => rfd::FileDialog::new()
+            .set_title("파일 선택")
+            .pick_file(),
+        _ => None,
+    })
+    .await
+    .map_err(|e| format!("선택 대화상자 오류: {}", e))?;
+
+    Ok(picked.map(|p| p.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
 fn open_pdf(app: tauri::AppHandle, date: String) -> Result<(), String> {
     let data_dir = current_data_dir(&app)?;
     let path = storage::pdf_file_path(&data_dir, &date)?;
@@ -226,9 +284,52 @@ async fn ai_list_models(
     ai::list_models_with_secrets(&engine, &options, &secrets).await
 }
 
+#[tauri::command]
+async fn fetch_weather(lat: f64, lon: f64, date: String) -> Result<weather::WeatherInfo, String> {
+    weather::fetch_weather(lat, lon, date).await
+}
+
+#[tauri::command]
+async fn search_place(name: String) -> Result<Vec<weather::PlaceCandidate>, String> {
+    weather::search_place(name).await
+}
+
+#[tauri::command]
+async fn ping_dashboard(base_url: String) -> Result<dashboard::DashboardInfo, String> {
+    dashboard::ping_dashboard(base_url).await
+}
+
+#[tauri::command]
+async fn fetch_dashboard_day(base_url: String, date: String) -> Result<dashboard::DashboardDay, String> {
+    dashboard::fetch_dashboard_day(base_url, date).await
+}
+
+#[tauri::command]
+fn periodic_status(app: tauri::AppHandle) -> Result<periodic::PeriodicStatus, String> {
+    let data_dir = current_data_dir(&app)?;
+    let src_dir = periodic::import::default_safetycash_dir();
+    periodic::get_status(&data_dir, src_dir.as_deref())
+}
+
+#[tauri::command]
+async fn periodic_import_safetycash(app: tauri::AppHandle) -> Result<periodic::import::ImportResult, String> {
+    let data_dir = current_data_dir(&app)?;
+    let src_dir = periodic::import::default_safetycash_dir()
+        .ok_or_else(|| "원본 SafetyCash 경로를 찾을 수 없습니다.".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || periodic::import::import_from_dir(&src_dir, &data_dir))
+        .await
+        .map_err(|e| format!("가져오기 작업 실행 오류: {}", e))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            if let Err(e) = current_data_dir(app.handle()).and_then(|dir| gift::seed(&dir)) {
+                eprintln!("{}", e);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_data_dir,
             set_data_dir,
@@ -255,6 +356,55 @@ pub fn run() {
             delete_secret,
             ai_generate,
             ai_list_models,
+            fetch_weather,
+            search_place,
+            ping_dashboard,
+            fetch_dashboard_day,
+            periodic_status,
+            periodic_import_safetycash,
+            periodic::commands::periodic_list_sites,
+            periodic::commands::periodic_get_site,
+            periodic::commands::periodic_create_site,
+            periodic::commands::periodic_update_site,
+            periodic::commands::periodic_delete_site,
+            periodic::commands::periodic_update_opening,
+            periodic::commands::periodic_list_months,
+            periodic::commands::periodic_create_month,
+            periodic::commands::periodic_update_month,
+            periodic::commands::periodic_delete_month,
+            periodic::commands::periodic_get_month,
+            periodic::commands::periodic_create_item,
+            periodic::commands::periodic_update_item,
+            periodic::commands::periodic_delete_item,
+            periodic::commands::periodic_pull_previous,
+            periodic::commands::periodic_export_pdf,
+            periodic::commands::periodic_upload_photo,
+            periodic::commands::periodic_update_photo,
+            periodic::commands::periodic_delete_photo,
+            periodic::commands::periodic_photo_site_links,
+            periodic::commands::periodic_photos_order,
+            periodic::commands::periodic_photo_image,
+            periodic::commands::periodic_upload_signature,
+            periodic::commands::periodic_delete_signature,
+            periodic::commands::periodic_adjust_signature,
+            periodic::commands::periodic_get_signature,
+            periodic::commands::periodic_create_evidence_board,
+            periodic::commands::periodic_update_evidence_board,
+            periodic::commands::periodic_delete_evidence_board,
+            periodic::commands::periodic_checklist,
+            periodic::commands::periodic_export_xlsx,
+            periodic::commands::periodic_backup_export,
+            periodic::commands::periodic_backup_inspect,
+            periodic::commands::periodic_backup_restore,
+            periodic::commands::periodic_ai_analyze,
+            periodic::commands::periodic_ai_apply,
+            periodic::commands::periodic_orphan_photos_scan,
+            periodic::commands::periodic_orphan_photos_delete,
+            ext_links_load,
+            ext_links_save,
+            ext_links_launch,
+            ext_links_read_image,
+            ext_links_pick,
         ])
         .run(tauri::generate_context!())
         .expect("일일서류 애플리케이션 실행 중 오류 발생");

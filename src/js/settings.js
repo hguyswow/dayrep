@@ -17,9 +17,111 @@
   var workingAi = null;
   var workingMaskedSecrets = {};
   var currentCompatEngine = "lmstudio";
+  var workingLoadedModels = [];
+  var boundInvoke = null;
+  var boundShowToast = null;
+  var modelFailAtMap = {};
+  var notifiedDeprecatedEngines = {};
+  var bgRefreshTimer = null;
+  var bgRefreshStarted = false;
 
   function el(id) {
     return document.getElementById(id);
+  }
+
+  function getFilteredModelsForCurrentEngine() {
+    var chkFree = el("chk-models-free-only");
+    var freeOnly = chkFree ? chkFree.checked : false;
+    var engine = (workingAi && workingAi.engine) || "hermes";
+    return root.DayrepAiModels
+      ? root.DayrepAiModels.filterModelSuggestions(workingLoadedModels, engine, freeOnly)
+      : workingLoadedModels.slice();
+  }
+
+  function renderModelPickerList() {
+    var listEl = el("ai-model-picker-list");
+    var searchEl = el("ai-model-picker-search");
+    if (!listEl) return;
+    listEl.textContent = "";
+    var list = getFilteredModelsForCurrentEngine();
+    var q = searchEl ? String(searchEl.value || "").trim().toLowerCase() : "";
+    if (q) {
+      list = list.filter(function (m) { return String(m).toLowerCase().indexOf(q) !== -1; });
+    }
+    var curModel = el("set-ai-model") ? el("set-ai-model").value.trim() : "";
+    if (list.length === 0) {
+      var empty = document.createElement("div");
+      empty.className = "ai-model-picker-empty";
+      empty.textContent = workingLoadedModels.length > 0 ? "검색 조건에 맞는 모델이 없습니다." : "표시할 모델이 없습니다.";
+      listEl.appendChild(empty);
+      return;
+    }
+    var frag = document.createDocumentFragment();
+    list.forEach(function (m) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ai-model-picker-item" + (curModel === m ? " active" : "");
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", curModel === m ? "true" : "false");
+      btn.textContent = m;
+      btn.addEventListener("click", function () {
+        var inp = el("set-ai-model");
+        if (inp) inp.value = m;
+        flushCurrentAiFields();
+        clearDeprecatedWarningInSettings();
+        closeModelPickerPanel();
+        updateAiCardHighlight();
+      });
+      frag.appendChild(btn);
+    });
+    listEl.appendChild(frag);
+  }
+
+  function openModelPickerPanel(statusText, isError) {
+    var panel = el("ai-model-picker-panel");
+    var statusEl = el("ai-model-picker-status");
+    if (!panel) return;
+    panel.classList.remove("hidden");
+    if (statusEl) {
+      statusEl.textContent = statusText || "";
+      if (isError) statusEl.classList.add("is-error");
+      else statusEl.classList.remove("is-error");
+    }
+    renderModelPickerList();
+  }
+
+  function closeModelPickerPanel() {
+    var panel = el("ai-model-picker-panel");
+    if (panel) panel.classList.add("hidden");
+  }
+
+  function updateAiCardHighlight(lastTestOk) {
+    var card = el("settings-ai-card");
+    if (!card || !workingAi) return;
+    var eng = workingAi.engine || "hermes";
+    var needsKey = KEY_NEEDED_ENGINES.indexOf(eng) !== -1;
+    var hasKey = Boolean(workingMaskedSecrets && workingMaskedSecrets[eng]);
+    var isWarn = (lastTestOk === false) || (needsKey && !hasKey);
+    card.classList.toggle("is-warn", isWarn);
+    card.classList.toggle("is-ok", !isWarn);
+  }
+
+  function updateModelSuggestionsDatalist() {
+    var dl = el("ai-model-suggestions");
+    if (!dl) return;
+    dl.textContent = "";
+    var list = getFilteredModelsForCurrentEngine();
+    var frag = document.createDocumentFragment();
+    list.forEach(function (m) {
+      var opt = document.createElement("option");
+      opt.value = m;
+      frag.appendChild(opt);
+    });
+    dl.appendChild(frag);
+    var panel = el("ai-model-picker-panel");
+    if (panel && !panel.classList.contains("hidden")) {
+      renderModelPickerList();
+    }
   }
 
   function renderAbsorbSelect() {
@@ -316,6 +418,15 @@
       if (baseEl) workingAi.endpoints[currentCompatEngine].baseUrl = baseEl.value.trim();
       if (modelEl) workingAi.endpoints[currentCompatEngine].model = modelEl.value.trim();
     }
+
+    var feOut = {};
+    ["edu", "risk", "batch", "assistant", "periodic_ai"].forEach(function (fk) {
+      var selFe = el("set-fe-" + fk);
+      if (selFe && selFe.value) {
+        feOut[fk] = selFe.value;
+      }
+    });
+    workingAi.featureEngines = feOut;
   }
 
   var MODEL_PLACEHOLDERS = {
@@ -340,11 +451,13 @@
     var badge = el("ai-engine-badge");
     var notice = el("ai-privacy-notice");
     var btnModels = el("btn-fetch-models");
+    var lblModelsFree = el("lbl-models-free");
 
     if (hermesBox) hermesBox.classList.add("hidden");
     if (compatBox) compatBox.classList.add("hidden");
     if (mcpBox) mcpBox.classList.add("hidden");
     if (btnModels) btnModels.classList.add("hidden");
+    if (lblModelsFree) lblModelsFree.classList.add("hidden");
 
     var isExternal = ["opencode", "deepseek", "gemini", "openrouter", "claude_cli"].indexOf(engine) !== -1;
     if (notice) {
@@ -403,14 +516,220 @@
         el("set-ai-model").placeholder = MODEL_PLACEHOLDERS[engine] || "";
       }
       if (el("ai-model-suggestions")) el("ai-model-suggestions").textContent = "";
-      if (btnModels && ["lmstudio", "ollama", "openrouter"].indexOf(engine) !== -1) {
-        btnModels.classList.remove("hidden");
+      workingLoadedModels = [];
+      closeModelPickerPanel();
+      if (el("ai-model-picker-search")) el("ai-model-picker-search").value = "";
+      var chkFree = el("chk-models-free-only");
+      if (chkFree) chkFree.checked = false;
+      var canFetch = ["lmstudio", "ollama", "openrouter", "opencode", "gemini"].indexOf(engine) !== -1;
+      var supportsFree = root.DayrepAiModels
+        ? root.DayrepAiModels.supportsFreeModelFilter(engine)
+        : (engine === "openrouter" || engine === "opencode");
+      if (btnModels) {
+        if (canFetch) {
+          btnModels.classList.remove("hidden");
+          btnModels.disabled = false;
+          btnModels.title = "현재 엔진에서 사용 가능한 모델 목록을 조회합니다.";
+        } else if (engine === "deepseek") {
+          btnModels.classList.remove("hidden");
+          btnModels.disabled = true;
+          btnModels.title = "DeepSeek 엔진은 자동 목록 조회를 지원하지 않아 모델명을 직접 입력하세요.";
+        }
+      }
+      if (lblModelsFree && canFetch && supportsFree) {
+        lblModelsFree.classList.remove("hidden");
       }
       if (el("set-ai-key-masked")) {
         el("set-ai-key-masked").textContent = workingMaskedSecrets[engine] || "미등록";
       }
       if (el("set-ai-key-input")) el("set-ai-key-input").value = "";
+
+      var aiModels = root.DayrepAiModels;
+      if (canFetch && aiModels) {
+        var cached = aiModels.getCachedModels(engine);
+        if (cached.models.length > 0) {
+          workingLoadedModels = cached.models;
+          updateModelSuggestionsDatalist();
+        }
+        var curModel = ep.model || "";
+        if (cached.models.length > 0 && aiModels.checkDeprecatedModel(curModel, cached.models)) {
+          showDeprecatedWarningInSettings(curModel);
+        } else {
+          clearDeprecatedWarningInSettings();
+        }
+        if (
+          boundInvoke &&
+          aiModels.canFetchEngine(engine, workingMaskedSecrets) &&
+          !cached.fresh &&
+          !aiModels.isFetchCooldownActive(engine, modelFailAtMap)
+        ) {
+          quietRefreshEngineModels(engine);
+        }
+      }
     }
+    renderFeatureEnginesSection();
+    updateAiCardHighlight();
+  }
+
+  function showDeprecatedWarningInSettings(curModel) {
+    var resEl = el("ai-test-result");
+    if (resEl && curModel) {
+      resEl.style.color = "#b45309";
+      resEl.textContent = "현재 모델(" + curModel + ")은 더 이상 제공되지 않을 수 있습니다. 아래 목록에서 선택하세요.";
+    }
+  }
+
+  function clearDeprecatedWarningInSettings() {
+    var resEl = el("ai-test-result");
+    if (resEl && resEl.textContent && (resEl.textContent.indexOf("제공되지 않을 수 있습니다") !== -1 || resEl.textContent === "목록 갱신 중…")) {
+      resEl.textContent = "";
+    }
+  }
+
+  async function quietRefreshEngineModels(targetEngine) {
+    var aiModels = root.DayrepAiModels;
+    if (!aiModels || !boundInvoke || !workingAi) return;
+    var resEl = el("ai-test-result");
+    if (resEl && !resEl.textContent) {
+      resEl.style.color = "#64748b";
+      resEl.textContent = "목록 갱신 중…";
+    }
+    var ep = (workingAi.endpoints && workingAi.endpoints[targetEngine]) || {};
+    var res = await aiModels.refreshModelsIfStale(targetEngine, {
+      force: false,
+      invoke: boundInvoke,
+      endpointCfg: ep,
+      maskedSecrets: workingMaskedSecrets,
+      failAtMap: modelFailAtMap
+    });
+    if (!workingAi || workingAi.engine !== targetEngine) return;
+    if (resEl && resEl.textContent === "목록 갱신 중…") resEl.textContent = "";
+    if (res.models && res.models.length > 0) {
+      workingLoadedModels = res.models;
+      updateModelSuggestionsDatalist();
+      var curModel = el("set-ai-model") ? el("set-ai-model").value.trim() : (ep.model || "");
+      if (aiModels.checkDeprecatedModel(curModel, workingLoadedModels)) {
+        showDeprecatedWarningInSettings(curModel);
+      } else {
+        clearDeprecatedWarningInSettings();
+      }
+    }
+  }
+
+  function isSettingsTabActive() {
+    var sec = el("view-settings");
+    return Boolean(sec && !sec.classList.contains("hidden"));
+  }
+
+  async function runBackgroundModelRefresh() {
+    var aiModels = root.DayrepAiModels;
+    if (!aiModels || !boundInvoke || !workingAi) return;
+    var targets = aiModels.collectTargetEngines(workingAi, workingMaskedSecrets);
+    for (var i = 0; i < targets.length; i++) {
+      var eng = targets[i];
+      var ep = (workingAi.endpoints && workingAi.endpoints[eng]) || {};
+      var res = await aiModels.refreshModelsIfStale(eng, {
+        force: false,
+        invoke: boundInvoke,
+        endpointCfg: ep,
+        maskedSecrets: workingMaskedSecrets,
+        failAtMap: modelFailAtMap
+      });
+      if (res.status === "error") {
+        if (typeof console !== "undefined" && console.warn) {
+          console.warn("[AI 모델 자동 갱신 실패]", eng, res.error || "");
+        }
+        continue;
+      }
+      if (res.models && res.models.length > 0) {
+        if (workingAi && workingAi.engine === eng) {
+          workingLoadedModels = res.models;
+          updateModelSuggestionsDatalist();
+        }
+        var curModel = ep.model || "";
+        if (aiModels.checkDeprecatedModel(curModel, res.models)) {
+          if (isSettingsTabActive() && workingAi && workingAi.engine === eng) {
+            showDeprecatedWarningInSettings(curModel);
+          } else if (!notifiedDeprecatedEngines[eng] && typeof boundShowToast === "function") {
+            notifiedDeprecatedEngines[eng] = true;
+            boundShowToast(
+              eng + " 모델 " + curModel + "을(를) 더 이상 쓸 수 없을 수 있습니다. 설정 → AI 연결에서 모델을 선택하세요.",
+              true
+            );
+          }
+        }
+      }
+    }
+  }
+
+  function startBackgroundModelRefreshScheduler() {
+    if (bgRefreshStarted || !boundInvoke || !workingAi) return;
+    bgRefreshStarted = true;
+    setTimeout(function () {
+      runBackgroundModelRefresh();
+    }, 1500);
+    if (!bgRefreshTimer) {
+      var ttl = (root.DayrepAiModels && root.DayrepAiModels.AI_MODELS_TTL_MS) || (24 * 60 * 60 * 1000);
+      bgRefreshTimer = setInterval(function () {
+        runBackgroundModelRefresh();
+      }, ttl);
+    }
+  }
+
+  var FEATURE_ENGINE_LABELS = [
+    ["hermes", "Hermes"],
+    ["lmstudio", "LM Studio"],
+    ["opencode", "OpenCode"],
+    ["deepseek", "DeepSeek"],
+    ["gemini", "Gemini"],
+    ["openrouter", "OpenRouter"],
+    ["ollama", "Ollama"],
+    ["claude_cli", "Claude Code CLI"],
+    ["claude_mcp", "Claude MCP"]
+  ];
+  var VISION_CAPABLE_ENGINES = ["gemini", "openrouter", "opencode", "lmstudio", "openai_compat"];
+  var KEY_NEEDED_ENGINES = ["opencode", "deepseek", "gemini", "openrouter"];
+
+  function renderFeatureEnginesSection() {
+    if (!workingAi) return;
+    var baseEngine = workingAi.engine || "hermes";
+    var fe = workingAi.featureEngines || {};
+
+    ["edu", "risk", "batch", "assistant", "periodic_ai"].forEach(function (fk) {
+      var sel = el("set-fe-" + fk);
+      var hint = el("set-fe-hint-" + fk);
+      if (!sel) return;
+      var curVal = typeof fe[fk] === "string" ? fe[fk] : "";
+
+      while (sel.firstChild) sel.removeChild(sel.firstChild);
+      var defOpt = document.createElement("option");
+      defOpt.value = "";
+      defOpt.textContent = "기본 엔진 사용 (현재: " + baseEngine + ")";
+      sel.appendChild(defOpt);
+
+      FEATURE_ENGINE_LABELS.forEach(function (pair) {
+        if (fk === "periodic_ai" && VISION_CAPABLE_ENGINES.indexOf(pair[0]) === -1 && pair[0] !== curVal) {
+          return;
+        }
+        var opt = document.createElement("option");
+        opt.value = pair[0];
+        opt.textContent = pair[1];
+        sel.appendChild(opt);
+      });
+      sel.value = curVal;
+
+      if (hint) {
+        var eff = curVal || baseEngine;
+        var msgs = [];
+        if (fk === "periodic_ai" && VISION_CAPABLE_ENGINES.indexOf(eff) === -1) {
+          msgs.push("이미지 인식을 지원하지 않는 엔진입니다.");
+        }
+        if (curVal && KEY_NEEDED_ENGINES.indexOf(eff) !== -1 && !workingMaskedSecrets[eff]) {
+          msgs.push("해당 엔진의 API 키/모델을 위에서 설정하세요.");
+        }
+        hint.textContent = msgs.join(" ");
+      }
+    });
   }
 
   function renderMcpSnippet(dataDir) {
@@ -437,6 +756,29 @@
     workingBackupDir = cfg.backupDir || "";
     if (el("set-backup-dir")) el("set-backup-dir").textContent = workingBackupDir || "미지정";
     el("set-site-name").value = cfg.siteName;
+    if (el("set-weather-place")) el("set-weather-place").value = cfg.weatherPlace || "인천시 서해구 검암동";
+    if (el("set-weather-lat")) {
+      var latNum = Number(cfg.weatherLat);
+      el("set-weather-lat").value = String(Number.isFinite(latNum) && cfg.weatherLat !== undefined && cfg.weatherLat !== "" ? latNum : 37.5695);
+    }
+    if (el("set-weather-lon")) {
+      var lonNum = Number(cfg.weatherLon);
+      el("set-weather-lon").value = String(Number.isFinite(lonNum) && cfg.weatherLon !== undefined && cfg.weatherLon !== "" ? lonNum : 126.6745);
+    }
+    var weatherResBox = el("set-weather-results");
+    if (weatherResBox) {
+      weatherResBox.classList.add("hidden");
+      weatherResBox.textContent = "";
+    }
+    if (el("set-dashboard-url")) {
+      el("set-dashboard-url").value = cfg.dashboardUrl || "http://localhost:3000";
+    }
+    if (el("set-dashboard-status")) {
+      el("set-dashboard-status").textContent = "";
+    }
+    if (el("set-dashboard-auto")) {
+      el("set-dashboard-auto").checked = cfg.dashboardAutoImport === true;
+    }
     el("set-company-name").value = cfg.companyName;
     el("set-safety-name").value = cfg.safetyOfficerName;
     el("set-safety-title").value = cfg.safetyOfficerTitle;
@@ -505,6 +847,7 @@
     if (rlAssistChk) {
       rlAssistChk.checked = cfg.riskLibraryAssist !== false;
     }
+    startBackgroundModelRefreshScheduler();
   }
 
   function collectSettingsFromForm(prevSettings) {
@@ -517,6 +860,20 @@
     return {
       schemaVersion: 1,
       siteName: el("set-site-name").value.trim(),
+      weatherPlace: el("set-weather-place") ? (el("set-weather-place").value.trim() || "인천시 서해구 검암동") : "인천시 서해구 검암동",
+      weatherLat: (function () {
+        var n = el("set-weather-lat") ? Number(el("set-weather-lat").value) : NaN;
+        return Number.isFinite(n) && n >= -90 && n <= 90 ? n : 37.5695;
+      })(),
+      weatherLon: (function () {
+        var n = el("set-weather-lon") ? Number(el("set-weather-lon").value) : NaN;
+        return Number.isFinite(n) && n >= -180 && n <= 180 ? n : 126.6745;
+      })(),
+      dashboardUrl: (function () {
+        var raw = el("set-dashboard-url") ? el("set-dashboard-url").value.trim().replace(/\/+$/, "") : "";
+        return /^https?:\/\/[^/@\s]+$/.test(raw) ? raw : "http://localhost:3000";
+      })(),
+      dashboardAutoImport: Boolean(el("set-dashboard-auto") && el("set-dashboard-auto").checked),
       companyName: el("set-company-name").value.trim(),
       safetyOfficerName: el("set-safety-name").value.trim(),
       safetyOfficerTitle: el("set-safety-title").value.trim() || "안전관리자",
@@ -702,6 +1059,9 @@
   }
 
   function bindSettingsEvents(opts) {
+    boundInvoke = (opts && typeof opts.invoke === "function") ? opts.invoke : null;
+    boundShowToast = (opts && typeof opts.showToast === "function") ? opts.showToast : null;
+    startBackgroundModelRefreshScheduler();
     var btnAdd = el("btn-add-category");
     if (btnAdd) {
       btnAdd.addEventListener("click", function () {
@@ -723,6 +1083,118 @@
       absorbSelect.addEventListener("change", function () {
         var n = parseInt(absorbSelect.value, 10);
         if (Number.isInteger(n)) workingAbsorbIdx = n;
+      });
+    }
+
+    var btnWeatherSearch = el("btn-weather-search");
+    var inpWeatherSearch = el("set-weather-search");
+    var weatherResultsEl = el("set-weather-results");
+    async function runWeatherSearch() {
+      if (!weatherResultsEl || !inpWeatherSearch) return;
+      var q = inpWeatherSearch.value.trim();
+      weatherResultsEl.textContent = "";
+      weatherResultsEl.classList.remove("hidden");
+      if (!q) {
+        var msgEmpty = document.createElement("div");
+        msgEmpty.className = "weather-search-empty";
+        msgEmpty.textContent = "검색할 지역명을 입력하세요.";
+        weatherResultsEl.appendChild(msgEmpty);
+        return;
+      }
+      if (!opts.invoke) {
+        var msgOff = document.createElement("div");
+        msgOff.className = "weather-search-empty";
+        msgOff.textContent = "오프라인 미리보기에서는 지역 검색을 사용할 수 없습니다.";
+        weatherResultsEl.appendChild(msgOff);
+        return;
+      }
+      if (btnWeatherSearch) {
+        btnWeatherSearch.disabled = true;
+        btnWeatherSearch.textContent = "검색중…";
+      }
+      try {
+        var list = await opts.invoke("search_place", { name: q });
+        weatherResultsEl.textContent = "";
+        if (!Array.isArray(list) || list.length === 0) {
+          var noRes = document.createElement("div");
+          noRes.className = "weather-search-empty";
+          noRes.textContent = "검색 결과가 없습니다. 더 큰 지역명(예: 인천 서구)으로 검색하거나 좌표를 직접 입력하세요";
+          weatherResultsEl.appendChild(noRes);
+          return;
+        }
+        list.forEach(function (item) {
+          var parts = [];
+          if (item.admin1 && item.admin1 !== item.name) parts.push(item.admin1);
+          if (item.admin2 && item.admin2 !== item.name && item.admin2 !== item.admin1) parts.push(item.admin2);
+          parts.push(item.name);
+          var placeLabel = parts.join(" ");
+          var rowBtn = document.createElement("button");
+          rowBtn.type = "button";
+          rowBtn.className = "weather-search-item";
+          rowBtn.textContent =
+            placeLabel +
+            (item.country ? " (" + item.country + ")" : "") +
+            " — " +
+            Number(item.lat).toFixed(4) +
+            ", " +
+            Number(item.lon).toFixed(4);
+          rowBtn.addEventListener("click", function () {
+            if (el("set-weather-place")) el("set-weather-place").value = placeLabel;
+            if (el("set-weather-lat")) el("set-weather-lat").value = Number(item.lat).toFixed(4);
+            if (el("set-weather-lon")) el("set-weather-lon").value = Number(item.lon).toFixed(4);
+            weatherResultsEl.classList.add("hidden");
+            weatherResultsEl.textContent = "";
+          });
+          weatherResultsEl.appendChild(rowBtn);
+        });
+      } catch (err) {
+        weatherResultsEl.textContent = "";
+        var errDiv = document.createElement("div");
+        errDiv.className = "weather-search-empty";
+        errDiv.textContent = String(err || "지역 검색 실패");
+        weatherResultsEl.appendChild(errDiv);
+      } finally {
+        if (btnWeatherSearch) {
+          btnWeatherSearch.disabled = false;
+          btnWeatherSearch.textContent = "검색";
+        }
+      }
+    }
+    if (btnWeatherSearch) {
+      btnWeatherSearch.addEventListener("click", runWeatherSearch);
+    }
+    if (inpWeatherSearch) {
+      inpWeatherSearch.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          runWeatherSearch();
+        }
+      });
+    }
+
+    var btnDashPing = el("btn-dashboard-ping");
+    if (btnDashPing) {
+      btnDashPing.addEventListener("click", async function () {
+        var statusEl = el("set-dashboard-status");
+        var urlInp = el("set-dashboard-url");
+        var rawUrl = urlInp ? urlInp.value.trim().replace(/\/+$/, "") : "";
+        if (!opts.invoke) {
+          if (statusEl) statusEl.textContent = "오프라인 미리보기에서는 연결 테스트를 할 수 없습니다.";
+          return;
+        }
+        btnDashPing.disabled = true;
+        btnDashPing.textContent = "확인중…";
+        try {
+          var info = await opts.invoke("ping_dashboard", { baseUrl: rawUrl });
+          if (statusEl) {
+            statusEl.textContent = "연결됨 (버전 " + (info.version || "-") + ", 호스트 " + (info.host || "-") + ")";
+          }
+        } catch (err) {
+          if (statusEl) statusEl.textContent = String(err || "연결 실패");
+        } finally {
+          btnDashPing.disabled = false;
+          btnDashPing.textContent = "연결 테스트";
+        }
       });
     }
 
@@ -832,6 +1304,18 @@
       });
     }
 
+    ["edu", "risk", "batch", "assistant", "periodic_ai"].forEach(function (fk) {
+      var feSel = el("set-fe-" + fk);
+      if (!feSel) return;
+      feSel.addEventListener("change", function () {
+        if (!workingAi) return;
+        if (!workingAi.featureEngines) workingAi.featureEngines = {};
+        if (feSel.value) workingAi.featureEngines[fk] = feSel.value;
+        else delete workingAi.featureEngines[fk];
+        renderFeatureEnginesSection();
+      });
+    });
+
     var btnSaveKey = el("btn-save-ai-key");
     if (btnSaveKey) {
       btnSaveKey.addEventListener("click", async function () {
@@ -871,6 +1355,33 @@
       });
     }
 
+    var chkFreeOnly = el("chk-models-free-only");
+    if (chkFreeOnly) {
+      chkFreeOnly.addEventListener("change", function () {
+        updateModelSuggestionsDatalist();
+        var panel = el("ai-model-picker-panel");
+        var statusEl = el("ai-model-picker-status");
+        if (panel && !panel.classList.contains("hidden") && statusEl && !statusEl.classList.contains("is-error")) {
+          var filtered = getFilteredModelsForCurrentEngine();
+          statusEl.textContent = filtered.length + "개 모델 불러옴 (전체 " + workingLoadedModels.length + "개)";
+        }
+      });
+    }
+
+    var pickerSearch = el("ai-model-picker-search");
+    if (pickerSearch) {
+      pickerSearch.addEventListener("input", function () {
+        renderModelPickerList();
+      });
+    }
+
+    var btnClosePicker = el("btn-close-model-picker");
+    if (btnClosePicker) {
+      btnClosePicker.addEventListener("click", function () {
+        closeModelPickerPanel();
+      });
+    }
+
     var btnFetchModels = el("btn-fetch-models");
     if (btnFetchModels) {
       btnFetchModels.addEventListener("click", async function () {
@@ -887,20 +1398,41 @@
               endpoint: ep.baseUrl || ""
             }
           });
-          var dl = el("ai-model-suggestions");
-          if (dl && Array.isArray(list)) {
-            dl.textContent = "";
-            list.forEach(function (m) {
-              var opt = document.createElement("option");
-              opt.value = m;
-              dl.appendChild(opt);
-            });
+          workingLoadedModels = Array.isArray(list) ? list.filter(function (m) { return typeof m === "string" && m.trim(); }) : [];
+          if (root.DayrepAiModels && workingLoadedModels.length > 0) {
+            root.DayrepAiModels.setCachedModels(engine, workingLoadedModels);
+            if (modelFailAtMap && modelFailAtMap[engine]) delete modelFailAtMap[engine];
           }
-          if (list && list.length > 0) {
-            opts.showToast(list.length + "개 모델을 불러왔습니다.", false);
+          updateModelSuggestionsDatalist();
+          if (workingLoadedModels.length === 0) {
+            openModelPickerPanel("불러온 모델이 없습니다 (0개 응답). 모델명을 직접 입력하거나 Base URL/API 키를 확인하세요.", true);
+          } else {
+            var chkFree = el("chk-models-free-only");
+            var supportsFree = root.DayrepAiModels
+              ? root.DayrepAiModels.supportsFreeModelFilter(engine)
+              : (engine === "openrouter" || engine === "opencode");
+            var isFree = Boolean(supportsFree && chkFree && chkFree.checked);
+            var filtered = getFilteredModelsForCurrentEngine();
+            var msg = isFree
+              ? filtered.length + "개 모델 불러옴 (무료 필터 / 전체 " + workingLoadedModels.length + "개)"
+              : workingLoadedModels.length + "개 모델 불러옴";
+            openModelPickerPanel(msg, false);
+          }
+          var curModel = el("set-ai-model") ? el("set-ai-model").value.trim() : "";
+          var resEl = el("ai-test-result");
+          if (curModel && workingLoadedModels.length > 0 && workingLoadedModels.indexOf(curModel) === -1) {
+            var warnMsg = "현재 모델(" + curModel + ")은 더 이상 제공되지 않을 수 있습니다. 아래 목록에서 선택하세요.";
+            if (resEl) {
+              resEl.style.color = "#b45309";
+              resEl.textContent = warnMsg;
+            }
+          } else if (resEl && resEl.textContent && resEl.textContent.indexOf("제공되지 않을 수 있습니다") !== -1) {
+            resEl.textContent = "";
           }
         } catch (e) {
-          // 실패 시 조용히 무시하고 수동 입력 유지
+          workingLoadedModels = [];
+          updateModelSuggestionsDatalist();
+          openModelPickerPanel("모델 목록 불러오기 실패: " + String((e && e.message) || e), true);
         } finally {
           btnFetchModels.disabled = false;
         }

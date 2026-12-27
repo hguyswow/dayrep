@@ -6,10 +6,28 @@
     doc2: "② T.B.M 사진대지",
     doc3: "③ 안전 순회 점검표",
     doc4: "④ 무인 타워크레인 점검일지",
-    doc5: "⑤ T.B.M 일지",
+    doc5: "② T.B.M 일지",
     archive: "보관함",
-    guide: "사용 가이드"
+    guide: "사용 가이드",
+    "sc-cost": "산업안전보건관리비"
   };
+
+  var APP_MODE_STORAGE_KEY = "dayrep_app_mode";
+
+  function loadSavedAppMode() {
+    try {
+      var v = localStorage.getItem(APP_MODE_STORAGE_KEY);
+      return v ? String(v) : "daily";
+    } catch (_) {
+      return "daily";
+    }
+  }
+
+  function saveAppMode(mode) {
+    try {
+      localStorage.setItem(APP_MODE_STORAGE_KEY, mode ? String(mode) : "daily");
+    } catch (_) {}
+  }
 
   var ZOOM_STORAGE_KEY = "dayrep_sheet_zoom";
   var ZOOM_MIN = 50;
@@ -36,6 +54,8 @@
   }
 
   var state = {
+    appMode: loadSavedAppMode(),
+    lastDailyTab: "doc1",
     activeTab: "doc1",
     currentDate: todayIso(),
     dataDir: "",
@@ -43,6 +63,9 @@
     currentDay: null,
     daysIndex: [],
     stamps: {},
+    prevEduContents: "",
+    prevRiskRows: [],
+    prevRiskDate: "",
     riskLibrary: window.DayrepRiskLibrary ? window.DayrepRiskLibrary.normalizeLibrary(null) : { schemaVersion: 1, entries: [] },
     sheetZoom: loadSavedZoom()
   };
@@ -304,6 +327,8 @@
     var doc5View = document.getElementById("view-doc5");
     var archiveView = document.getElementById("view-archive");
     var guideView = document.getElementById("view-guide");
+    var scCostView = document.getElementById("view-sc-cost");
+    var extLauncherView = document.getElementById("view-ext-launcher");
     var placeholderView = document.getElementById("view-placeholder");
     var settingsView = document.getElementById("view-settings");
 
@@ -314,11 +339,22 @@
     doc5View.classList.add("hidden");
     archiveView.classList.add("hidden");
     if (guideView) guideView.classList.add("hidden");
+    if (scCostView) scCostView.classList.add("hidden");
+    if (extLauncherView) extLauncherView.classList.add("hidden");
     placeholderView.classList.add("hidden");
     settingsView.classList.add("hidden");
 
     if (state.activeTab === "settings") {
       settingsView.classList.remove("hidden");
+    } else if (state.activeTab === "ext-launcher") {
+      if (extLauncherView) {
+        extLauncherView.classList.remove("hidden");
+        if (window.DayrepExtLinks && typeof window.DayrepExtLinks.renderLauncherView === "function") {
+          window.DayrepExtLinks.renderLauncherView(state.appMode);
+        }
+      }
+    } else if (state.activeTab === "sc-cost") {
+      if (scCostView) scCostView.classList.remove("hidden");
     } else if (state.activeTab === "guide") {
       if (guideView) {
         guideView.classList.remove("hidden");
@@ -363,10 +399,12 @@
       doc3View.classList.remove("hidden");
       if (state.currentDay) {
         doc3Ctrl.render(doc3View, {
+          invoke: getInvoke(),
           dayData: state.currentDay,
           settings: state.settings,
           stamps: state.stamps,
-          onDayChange: scheduleSaveDay
+          onDayChange: scheduleSaveDay,
+          showToast: showToast
         });
       }
     } else if (state.activeTab === "doc4") {
@@ -394,6 +432,8 @@
           getRiskLibrary: function () { return state.riskLibrary; },
           onBumpRiskLibraryUsage: bumpRiskLibraryUsage,
           onBeforePrint: flushManualRiskAccumulation,
+          prevRiskRows: state.prevRiskRows || [],
+          prevRiskDate: state.prevRiskDate || "",
           showToast: showToast
         });
       }
@@ -449,19 +489,230 @@
     }
   }
 
+  var TBM_SUB_STORAGE_KEY = "dayrep_tbm_sub";
+
+  function loadSavedTbmSub() {
+    try {
+      var v = localStorage.getItem(TBM_SUB_STORAGE_KEY);
+      if (v === "doc2" || v === "doc5") return v;
+    } catch (e) {
+      // ignore storage errors
+    }
+    return "doc5";
+  }
+
+  function saveTbmSub(subId) {
+    if (subId !== "doc2" && subId !== "doc5") return;
+    try {
+      localStorage.setItem(TBM_SUB_STORAGE_KEY, subId);
+    } catch (e) {
+      // ignore storage errors
+    }
+  }
+
+  function renderTbmSwitch(tabId) {
+    var box = document.getElementById("tbm-switch");
+    if (!box) return;
+    if (tabId !== "doc2" && tabId !== "doc5") {
+      box.classList.add("hidden");
+      box.textContent = "";
+      return;
+    }
+    box.classList.remove("hidden");
+    box.textContent = "";
+    var tabs = [
+      { id: "doc5", label: "T.B.M 일지" },
+      { id: "doc2", label: "사진대지" }
+    ];
+    tabs.forEach(function (item) {
+      var isActive = tabId === item.id;
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tbm-switch-btn" + (isActive ? " active" : "");
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", isActive ? "true" : "false");
+      btn.setAttribute("data-tbm-sub", item.id);
+      btn.textContent = item.label;
+      btn.addEventListener("click", function () {
+        saveTbmSub(item.id);
+        switchTab(item.id);
+      });
+      box.appendChild(btn);
+    });
+  }
+
+  function applyAppModeUI(mode) {
+    var isDaily = mode === "daily";
+    var isPeriodic = mode === "periodic";
+    document.querySelectorAll(".app-mode-btn").forEach(function (btn) {
+      var active = btn.getAttribute("data-mode") === mode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    var quickBox = document.getElementById("sidebar-quick");
+    if (quickBox) quickBox.classList.toggle("hidden", !isDaily);
+    document.querySelectorAll("[data-mode-group=\"daily\"]").forEach(function (el) {
+      el.classList.toggle("hidden", !isDaily);
+    });
+    document.querySelectorAll("[data-mode-group=\"periodic\"]").forEach(function (el) {
+      el.classList.toggle("hidden", !isPeriodic);
+    });
+    var dateControls = document.getElementById("date-controls");
+    if (dateControls) dateControls.classList.toggle("hidden", !isDaily);
+    var exportBtn = document.getElementById("btn-export-pdf");
+    if (exportBtn) exportBtn.classList.toggle("hidden", !isDaily);
+    var printAllBtn = document.getElementById("btn-print-all");
+    if (printAllBtn) printAllBtn.classList.toggle("hidden", !isDaily);
+    var statusBadge = document.getElementById("day-status-badge");
+    if (statusBadge) statusBadge.classList.toggle("hidden", !isDaily);
+  }
+
+  function setAppMode(mode, options) {
+    var nextMode = mode ? String(mode) : "daily";
+    if (
+      nextMode !== "daily" &&
+      nextMode !== "periodic" &&
+      window.DayrepExtLinks &&
+      typeof window.DayrepExtLinks.isLoaded === "function" &&
+      window.DayrepExtLinks.isLoaded() &&
+      typeof window.DayrepExtLinks.hasTab === "function" &&
+      !window.DayrepExtLinks.hasTab(nextMode)
+    ) {
+      nextMode = "daily";
+    }
+    var prevMode = state.appMode;
+    if (prevMode === "daily" && nextMode !== "daily") {
+      if (isDocTab(state.activeTab) || state.activeTab === "archive") {
+        state.lastDailyTab = state.activeTab;
+      }
+    }
+    state.appMode = nextMode;
+    if (!options || options.persist !== false) {
+      saveAppMode(nextMode);
+    }
+    applyAppModeUI(nextMode);
+    if (window.DayrepExtLinks && typeof window.DayrepExtLinks.setActiveMode === "function") {
+      window.DayrepExtLinks.setActiveMode(nextMode);
+    }
+    if (nextMode === "periodic") {
+      switchTab("sc-cost");
+    } else if (nextMode === "daily") {
+      switchTab(state.lastDailyTab || "doc1");
+    } else {
+      switchTab("ext-launcher");
+    }
+  }
+
+  var periodicImportArmed = false;
+
+  async function refreshPeriodicStatus() {
+    var statusEl = document.getElementById("sc-storage-status");
+    var actionsEl = document.getElementById("sc-import-actions");
+    var btnEl = document.getElementById("btn-sc-import");
+    var hintEl = document.getElementById("sc-import-hint");
+    if (!statusEl) return;
+
+    periodicImportArmed = false;
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = "기존 SafetyCash 데이터 가져오기";
+    }
+
+    var invoke = getInvoke();
+    if (!invoke) {
+      statusEl.textContent = "주기별 저장소: Tauri 런타임 없음";
+      if (actionsEl) actionsEl.classList.add("hidden");
+      return;
+    }
+
+    try {
+      var res = await invoke("periodic_status");
+      if (res && res.ready) {
+        statusEl.textContent = "주기별 저장소: 준비됨 · 현장 " + Number(res.siteCount || 0) + " · 월 " + Number(res.monthCount || 0);
+      } else {
+        statusEl.textContent = "주기별 저장소: 아직 만들어지지 않았습니다";
+      }
+      var canImport = !!(res && res.importSourceFound && Number(res.siteCount || 0) === 0);
+      if (actionsEl) actionsEl.classList.toggle("hidden", !canImport);
+      if (hintEl && canImport) {
+        hintEl.textContent = res.importSourcePath ? ("원본: " + res.importSourcePath) : "";
+      }
+    } catch (err) {
+      statusEl.textContent = "주기별 저장소 상태 조회 실패: " + String(err);
+      if (actionsEl) actionsEl.classList.add("hidden");
+    }
+  }
+
+  async function handlePeriodicImportClick() {
+    var btnEl = document.getElementById("btn-sc-import");
+    var resultEl = document.getElementById("sc-import-result");
+    if (!btnEl) return;
+
+    if (!periodicImportArmed) {
+      periodicImportArmed = true;
+      btnEl.textContent = "원본은 그대로 두고 복사합니다 — 다시 눌러 시작";
+      return;
+    }
+
+    var invoke = getInvoke();
+    if (!invoke) {
+      showToast("Tauri 런타임이 필요합니다.", true);
+      return;
+    }
+
+    periodicImportArmed = false;
+    btnEl.disabled = true;
+    btnEl.textContent = "가져오는 중...";
+    try {
+      var r = await invoke("periodic_import_safetycash");
+      if (resultEl) {
+        resultEl.textContent = "가져오기 완료: 현장 " + r.sites + " · 월 " + r.months + " · 항목 " + r.items + " · 사진 " + r.photos + " · 파일 " + r.files + "개 (경로 보정 " + r.rewrittenPaths + "건)";
+        resultEl.classList.remove("hidden");
+      }
+      showToast("기존 SafetyCash 데이터를 가져왔습니다.", false);
+      await refreshPeriodicStatus();
+      if (window.scCost && typeof window.scCost.refresh === "function") {
+        await window.scCost.refresh();
+      }
+    } catch (err) {
+      btnEl.disabled = false;
+      btnEl.textContent = "기존 SafetyCash 데이터 가져오기";
+      showToast("가져오기 실패: " + String(err), true);
+    }
+  }
+
   function switchTab(tabId) {
     if (state.activeTab === "doc5" && tabId !== "doc5") {
       flushManualRiskAccumulation();
     }
+    if (state.activeTab === "sc-cost" && tabId !== "sc-cost") {
+      if (window.scCost && typeof window.scCost.flush === "function") {
+        window.scCost.flush();
+      }
+    }
+    if (isDocTab(tabId) || tabId === "archive") {
+      state.lastDailyTab = tabId;
+    }
     state.activeTab = tabId;
     document.querySelectorAll(".nav-item").forEach(function (btn) {
-      btn.classList.toggle("active", btn.getAttribute("data-tab") === tabId);
+      var dataTabs = btn.getAttribute("data-tabs");
+      var isActive = dataTabs
+        ? dataTabs.split(/\s+/).indexOf(tabId) !== -1
+        : btn.getAttribute("data-tab") === tabId;
+      btn.classList.toggle("active", isActive);
     });
     var zoomBox = document.getElementById("zoom-controls");
     if (zoomBox) {
       zoomBox.classList.toggle("hidden", !isDocTab(tabId));
     }
     renderActiveView();
+    renderTbmSwitch(tabId);
+    if (tabId === "sc-cost") {
+      refreshPeriodicStatus();
+      if (window.scCost && typeof window.scCost.init === "function") {
+        window.scCost.init();
+      }
+    }
   }
 
   async function loadStampsCache(invoke) {
@@ -479,8 +730,75 @@
     state.stamps = map;
   }
 
+  var dashAutoInFlightDate = "";
+  var dashAutoLastFailedDate = "";
+  var dashAutoErrorToastShown = false;
+
+  function maybeAutoImportDashboard(dateStr) {
+    var invoke = getInvoke();
+    if (!invoke || !window.DayrepWorkNote || !window.DayrepWorkNote.shouldAutoImportDashboard) return;
+    var cfg = state.settings || {};
+    var baseUrl = String(cfg.dashboardUrl || "http://localhost:3000").trim().replace(/\/+$/, "");
+    if (!window.DayrepWorkNote.shouldAutoImportDashboard({
+      enabled: cfg.dashboardAutoImport === true,
+      dateStr: dateStr,
+      todayStr: todayIso(),
+      dayData: state.currentDay,
+      dashboardUrl: baseUrl
+    })) {
+      return;
+    }
+    if (dashAutoInFlightDate === dateStr || dashAutoLastFailedDate === dateStr) return;
+    dashAutoInFlightDate = dateStr;
+    (async function () {
+      try {
+        var res = await invoke("fetch_dashboard_day", { baseUrl: baseUrl, date: dateStr });
+        if (state.currentDate !== dateStr || !state.currentDay) return;
+        var scPrev = state.currentDay.siteContext;
+        if (scPrev && String(scPrev.dailyReportText || "").trim()) return;
+        var rep = res && res.reportText ? String(res.reportText) : "";
+        var crew = res && res.crewSummary ? String(res.crewSummary) : "";
+        var combined = rep;
+        if (crew) {
+          combined = combined ? (combined + "\n\n[투입인원] " + crew) : ("[투입인원] " + crew);
+        }
+        if (!combined.trim()) return;
+        if (!state.currentDay.siteContext || typeof state.currentDay.siteContext !== "object") {
+          state.currentDay.siteContext = { dailyReportText: "", workEquipmentMemo: "", aiNote: "" };
+        }
+        state.currentDay.siteContext.dailyReportText = combined;
+        if (!String(state.currentDay.siteContext.workEquipmentMemo || "").trim() && res && res.equipMemo) {
+          state.currentDay.siteContext.workEquipmentMemo = String(res.equipMemo);
+        }
+        state.currentDay.siteContext.dashAutoDate = dateStr;
+        scheduleSaveDay(state.currentDay);
+        if (window.DayrepWorkNote.isOpen() && window.DayrepWorkNote.syncFromDay) {
+          window.DayrepWorkNote.syncFromDay(state.currentDay);
+        }
+        renderActiveView();
+        showToast("작업현황 서버에서 오늘 작업을 불러왔습니다", false);
+      } catch (_) {
+        dashAutoLastFailedDate = dateStr;
+        if (!dashAutoErrorToastShown) {
+          dashAutoErrorToastShown = true;
+          showToast("작업현황 서버에 연결하지 못해 자동 불러오기를 건너뜁니다", true);
+        }
+      } finally {
+        if (dashAutoInFlightDate === dateStr) {
+          dashAutoInFlightDate = "";
+        }
+      }
+    })();
+  }
+
   async function openDate(dateStr) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return;
+    if (dashAutoLastFailedDate && dashAutoLastFailedDate !== dateStr) {
+      dashAutoLastFailedDate = "";
+    }
+    if (window.DayrepWorkNote && window.DayrepWorkNote.isOpen()) {
+      window.DayrepWorkNote.close({ silent: true });
+    }
     flushManualRiskAccumulation();
     if (saveTimer) {
       clearTimeout(saveTimer);
@@ -509,24 +827,51 @@
         return item.date === dateStr;
       });
 
+      state.prevRiskRows = [];
+      state.prevRiskDate = "";
+
       if (exists) {
         state.currentDay = await invoke("load_day", { date: dateStr });
         var prevForCtx = window.DayrepCarryover.findNearestPreviousDate(dateStr, state.daysIndex);
+        var prevDataForRepair = null;
         if (prevForCtx) {
           try {
             var pData = await invoke("load_day", { date: prevForCtx });
+            prevDataForRepair = pData;
             state.prevEduContents = pData && pData.eduLog ? (pData.eduLog.contents || "") : "";
+            state.prevRiskDate = prevForCtx;
+            state.prevRiskRows = window.DayrepRiskLibrary ? window.DayrepRiskLibrary.pickPrevRiskRows(pData, 8) : [];
           } catch (e) {
             state.prevEduContents = "";
+            state.prevRiskRows = [];
+            state.prevRiskDate = "";
           }
         } else {
           state.prevEduContents = "";
         }
+
+        var tpl = window.DayrepCarryover.buildDayFromCarryover(dateStr, prevDataForRepair, state.settings);
+        var repairResult = window.DayrepCarryover.fillMissingDaySections(state.currentDay, tpl);
+        state.currentDay = repairResult.day;
+        if (repairResult.filled && repairResult.filled.length > 0) {
+          scheduleSaveDay(state.currentDay);
+          showToast("빠진 서류 항목을 전일 기준으로 복구했습니다", false);
+        }
+
         if (badge) badge.textContent = "저장된 날짜";
       } else {
         var prevDate = window.DayrepCarryover.findNearestPreviousDate(dateStr, state.daysIndex);
-        var prevData = prevDate ? await invoke("load_day", { date: prevDate }) : null;
+        var prevData = null;
+        if (prevDate) {
+          try {
+            prevData = await invoke("load_day", { date: prevDate });
+          } catch (e) {
+            prevData = null;
+          }
+        }
         state.prevEduContents = prevData && prevData.eduLog ? (prevData.eduLog.contents || "") : "";
+        state.prevRiskDate = prevDate || "";
+        state.prevRiskRows = (prevData && window.DayrepRiskLibrary) ? window.DayrepRiskLibrary.pickPrevRiskRows(prevData, 8) : [];
         state.currentDay = window.DayrepCarryover.buildDayFromCarryover(
           dateStr,
           prevData,
@@ -538,6 +883,7 @@
       }
       setManualRiskBaseline(state.currentDay);
       renderActiveView();
+      maybeAutoImportDashboard(dateStr);
     } catch (err) {
       showToast("날짜 불러오기 실패: " + String(err), true);
     }
@@ -594,10 +940,46 @@
 
   document.addEventListener("DOMContentLoaded", function () {
     var invoke = getInvoke();
+    if (window.DayrepExtLinks && typeof window.DayrepExtLinks.init === "function") {
+      window.DayrepExtLinks.init({
+        invoke: invoke,
+        showToast: showToast,
+        onModeSelect: function (modeId) {
+          setAppMode(modeId);
+        },
+        onTabsChanged: function () {
+          if (state.appMode !== "daily" && state.appMode !== "periodic") {
+            if (!window.DayrepExtLinks.hasTab(state.appMode)) {
+              setAppMode("daily");
+            } else {
+              applyAppModeUI(state.appMode);
+              if (state.activeTab === "ext-launcher") {
+                window.DayrepExtLinks.renderLauncherView(state.appMode);
+              }
+            }
+          }
+        }
+      });
+    }
+
+    document.querySelectorAll(".app-mode-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        setAppMode(btn.getAttribute("data-mode"));
+      });
+    });
+
+    var scImportBtn = document.getElementById("btn-sc-import");
+    if (scImportBtn) {
+      scImportBtn.addEventListener("click", handlePeriodicImportClick);
+    }
 
     document.querySelectorAll(".nav-item").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        switchTab(btn.getAttribute("data-tab"));
+        if (btn.getAttribute("data-tabs")) {
+          switchTab(loadSavedTbmSub());
+        } else {
+          switchTab(btn.getAttribute("data-tab"));
+        }
       });
     });
 
@@ -620,6 +1002,20 @@
     document.getElementById("btn-sidebar-today").addEventListener("click", function () {
       openDate(todayIso());
     });
+    var btnWorknote = document.getElementById("btn-sidebar-worknote");
+    if (btnWorknote && window.DayrepWorkNote) {
+      btnWorknote.addEventListener("click", function () {
+        window.DayrepWorkNote.open({
+          date: state.currentDate,
+          invoke: getInvoke(),
+          getSettings: function () { return state.settings; },
+          getDay: function () { return state.currentDay; },
+          onChange: scheduleSaveDay,
+          onClose: renderActiveView,
+          showToast: showToast
+        });
+      });
+    }
 
     async function runBackupIfConfigured(dirOverride) {
       var invoke = getInvoke();
@@ -747,6 +1143,216 @@
       }
     });
 
+    function extractGuideSummary() {
+      if (window.DayrepGuideUI && Array.isArray(window.DayrepGuideUI.GUIDE_SECTIONS)) {
+        var lines = [];
+        window.DayrepGuideUI.GUIDE_SECTIONS.forEach(function (sec) {
+          if (sec.title) lines.push("[" + sec.title + "]");
+          (sec.subsections || []).forEach(function (sub) {
+            if (sub.title) lines.push("- " + sub.title);
+            (sub.blocks || []).forEach(function (blk) {
+              if (Array.isArray(blk.items)) {
+                blk.items.forEach(function (item) {
+                  lines.push("  * " + String(item).replace(/\*\*/g, ""));
+                });
+              }
+            });
+          });
+        });
+        return lines.join("\n");
+      }
+      return "건설현장 일일 안전서류 앱 사용 가이드 요약";
+    }
+
+    // ===== 도우미(DR-120): 확장 작업 실행 =====
+    function waitForVisibleElement(id, ms) {
+      return new Promise(function (resolve) {
+        var started = Date.now();
+        (function poll() {
+          var el = document.getElementById(id);
+          if (el && !el.classList.contains("hidden") && !el.disabled) { resolve(el); return; }
+          if (Date.now() - started >= ms) { resolve(null); return; }
+          setTimeout(poll, 100);
+        })();
+      });
+    }
+
+    async function assistantNavigate(a) {
+      if (a.date) {
+        await openDate(a.date);
+      }
+      if (a.tab) {
+        if (a.tab === "sc-cost") {
+          setAppMode("periodic");
+        } else {
+          setAppMode("daily");
+          switchTab(a.tab);
+        }
+      }
+    }
+
+    async function assistantExport(kind) {
+      var map = { pdf: "btn-export-pdf", print_all: "btn-print-all", sc_pdf: "btn-sc-export-pdf", sc_xlsx: "btn-sc-export-xlsx" };
+      var id = map[kind];
+      if (!id) throw new Error("지원하지 않는 내보내기입니다.");
+      if (kind.indexOf("sc_") === 0) {
+        if (state.appMode !== "periodic") setAppMode("periodic");
+      } else if (state.appMode !== "daily") {
+        setAppMode("daily");
+      }
+      var el = await waitForVisibleElement(id, 2500);
+      if (!el) throw new Error("해당 버튼을 사용할 수 없는 상태입니다(현장·월 선택 여부를 확인하세요).");
+      el.click();
+    }
+
+    async function assistantScOp(a) {
+      var sc = window.scCost && typeof window.scCost.getAssistantContext === "function" ? window.scCost.getAssistantContext() : null;
+      if (!sc || !sc.monthId || typeof window.scApi !== "function") {
+        throw new Error("산업안전관리비 현장·월이 선택되어 있지 않습니다.");
+      }
+      var base = "/api/months/" + sc.monthId + "/items";
+      var fields = ["category", "used_date", "description", "qty", "unit_price", "amount"];
+      if (a.op === "sc_item_add") {
+        var body = {};
+        fields.forEach(function (k) { if (a[k] !== undefined) body[k] = a[k]; });
+        await window.scApi("POST", base, body);
+      } else if (a.op === "sc_item_update") {
+        var cur = null;
+        sc.items.forEach(function (it) { if (Number(it.id) === a.id) cur = it; });
+        if (!cur) throw new Error("항목 #" + a.id + " 을(를) 찾을 수 없습니다.");
+        var merged = {};
+        fields.forEach(function (k) { merged[k] = a[k] !== undefined ? a[k] : cur[k]; });
+        await window.scApi("PUT", base + "/" + a.id, merged);
+      } else if (a.op === "sc_item_delete") {
+        await window.scApi("DELETE", base + "/" + a.id);
+      }
+    }
+
+    var ASSISTANT_PHASE = { set: 0, sc_item_add: 1, sc_item_update: 1, sc_item_delete: 1, navigate: 2, export: 3 };
+
+    async function runAssistantActions(actions) {
+      var core = window.DayrepAssistantCore;
+      var list = (Array.isArray(actions) ? actions : []).map(function (a, i) { return { a: a, i: i }; });
+      list.sort(function (x, y) {
+        var d = (ASSISTANT_PHASE[x.a.op] || 0) - (ASSISTANT_PHASE[y.a.op] || 0);
+        return d !== 0 ? d : x.i - y.i;
+      });
+      var results = new Array(list.length);
+      var dayChanged = false;
+      var scChanged = false;
+      for (var k = 0; k < list.length; k++) {
+        var act = list[k].a;
+        var slot = list[k].i;
+        try {
+          if (act.op === "set") {
+            if (!state.currentDay) throw new Error("서류 데이터가 없습니다.");
+            var r = core.applySetAction(state.currentDay, act);
+            if (!r.ok) throw new Error(r.error);
+            results[slot] = { ok: true, before: r.before };
+            dayChanged = true;
+          } else if (act.op === "navigate") {
+            if (dayChanged) { scheduleSaveDay(state.currentDay); dayChanged = false; }
+            await assistantNavigate(act);
+            results[slot] = { ok: true };
+          } else if (act.op === "export") {
+            await assistantExport(act.kind);
+            results[slot] = { ok: true };
+          } else {
+            await assistantScOp(act);
+            scChanged = true;
+            results[slot] = { ok: true };
+          }
+        } catch (err) {
+          results[slot] = { ok: false, error: String((err && err.message) || err) };
+        }
+      }
+      if (dayChanged) {
+        scheduleSaveDay(state.currentDay);
+        renderActiveView();
+      }
+      if (scChanged && window.scCost && typeof window.scCost.reloadMonth === "function") {
+        try { await window.scCost.reloadMonth(); } catch (_) {}
+      }
+      return results;
+    }
+
+    function revertAssistantActions(actions, results) {
+      var core = window.DayrepAssistantCore;
+      if (!state.currentDay) return false;
+      var any = false;
+      for (var i = actions.length - 1; i >= 0; i--) {
+        var a = actions[i];
+        var r = results && results[i];
+        if (a.op === "set" && r && r.ok) {
+          if (core.revertSetAction(state.currentDay, a, r.before)) any = true;
+        }
+      }
+      if (any) {
+        scheduleSaveDay(state.currentDay);
+        renderActiveView();
+      }
+      return any;
+    }
+
+    if (window.DayrepAssistant && typeof window.DayrepAssistant.init === "function") {
+      window.DayrepAssistant.init({
+        invoke: getInvoke(),
+        getSettings: function () { return state.settings; },
+        showToast: showToast,
+        getState: function () {
+          return {
+            tab: state.activeTab,
+            date: state.currentDate,
+            day: state.currentDay
+          };
+        },
+        guideText: extractGuideSummary(),
+        getExtraContext: function () {
+          if (!window.scCost || typeof window.scCost.getAssistantContext !== "function") return "";
+          var c = window.scCost.getAssistantContext();
+          return c ? c.text : "";
+        },
+        getScItems: function () {
+          if (!window.scCost || typeof window.scCost.getAssistantContext !== "function") return [];
+          var c = window.scCost.getAssistantContext();
+          return c && Array.isArray(c.items) ? c.items : [];
+        },
+        runActions: runAssistantActions,
+        revertActions: revertAssistantActions,
+        applyEdit: function (target, value) {
+          if (!state.currentDay) return false;
+          var day = state.currentDay;
+          if (target === "edu_contents") {
+            if (!day.eduLog) day.eduLog = {};
+            day.eduLog.contentsBackup = day.eduLog.contents || "";
+            day.eduLog.contents = value;
+          } else if (target === "work_section") {
+            if (!day.tbmLog) day.tbmLog = {};
+            day.tbmLog.workSection = value;
+          } else if (target === "risk_rows") {
+            if (!day.tbmLog) day.tbmLog = {};
+            day.tbmLog.riskRowsBackup = Array.isArray(day.tbmLog.riskRows)
+              ? day.tbmLog.riskRows.map(function (r) { return Object.assign({}, r); })
+              : [];
+            day.tbmLog.riskRows = value.map(function (r) {
+              return {
+                item: r.item || "",
+                hazard: r.hazard || "",
+                type: r.type || "",
+                level: r.level || "중",
+                measure: r.measure || ""
+              };
+            });
+          } else {
+            return false;
+          }
+          scheduleSaveDay(day);
+          renderActiveView();
+          return true;
+        }
+      });
+    }
+
     document.addEventListener("visibilitychange", function () {
       if (document.hidden) {
         flushManualRiskAccumulation();
@@ -805,17 +1411,46 @@
         showToast("외부 변경 감지(편집 중이라 자동 반영 생략)", false);
         return;
       }
+      var isSaved = Array.isArray(state.daysIndex) && state.daysIndex.some(function (item) {
+        return item.date === state.currentDate;
+      });
+      if (!isSaved) return;
+
       try {
         var fresh = await invoke("load_day", { date: state.currentDate });
-        if (fresh && JSON.stringify(fresh) !== JSON.stringify(state.currentDay)) {
-          state.currentDay = fresh;
-          renderActiveView();
-          showToast("외부 변경이 반영되었습니다.", false);
+        if (fresh) {
+          var prevDate = window.DayrepCarryover.findNearestPreviousDate(state.currentDate, state.daysIndex);
+          var prevData = null;
+          if (prevDate) {
+            try {
+              prevData = await invoke("load_day", { date: prevDate });
+            } catch (_) {}
+          }
+          var tpl = window.DayrepCarryover.buildDayFromCarryover(state.currentDate, prevData, state.settings);
+          var repairResult = window.DayrepCarryover.fillMissingDaySections(fresh, tpl);
+          fresh = repairResult.day;
+          var changed = (repairResult.filled && repairResult.filled.length > 0) || JSON.stringify(fresh) !== JSON.stringify(state.currentDay);
+          if (changed) {
+            state.currentDay = fresh;
+            setManualRiskBaseline(state.currentDay);
+            renderActiveView();
+            if (repairResult.filled && repairResult.filled.length > 0) {
+              scheduleSaveDay(state.currentDay);
+              showToast("빠진 서류 항목을 전일 기준으로 복구했습니다", false);
+            } else {
+              showToast("외부 변경이 반영되었습니다.", false);
+            }
+          }
         }
       } catch (e) {
         // ignore focus refresh failure
       }
     });
+
+    applyAppModeUI(state.appMode);
+    if (state.appMode === "periodic") {
+      switchTab("sc-cost");
+    }
 
     loadInitialState();
   });
