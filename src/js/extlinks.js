@@ -61,6 +61,20 @@
     return t;
   }
 
+  function sanitizeCustomTabs(tabs) {
+    var seen = {};
+    var out = [];
+    (Array.isArray(tabs) ? tabs : []).forEach(function (t) {
+      if (!t || typeof t !== "object") return;
+      var id = String(t.id || "").trim();
+      var label = String(t.label || "").trim();
+      if (!id || !label || BUILTIN_TAB_IDS.indexOf(id) !== -1 || seen[id]) return;
+      seen[id] = true;
+      out.push({ id: id, label: label.slice(0, MAX_TAB_LABEL) });
+    });
+    return out;
+  }
+
   function getAllTabOptions(customTabs) {
     var list = BUILTIN_TABS.slice();
     (Array.isArray(customTabs) ? customTabs : []).forEach(function (t) {
@@ -242,7 +256,9 @@
 
     sw.querySelectorAll('.app-mode-btn[data-ext-mode="1"]').forEach(function (n) { n.remove(); });
     state.tabs.forEach(function (t) {
-      var btn = el("button", "app-mode-btn" + (state.activeMode === t.id ? " active" : ""), t.label);
+      var label = t && String(t.label || "").trim();
+      if (!t || !t.id || !label || BUILTIN_TAB_IDS.indexOf(t.id) !== -1) return;
+      var btn = el("button", "app-mode-btn" + (state.activeMode === t.id ? " active" : ""), label);
       btn.type = "button";
       btn.setAttribute("role", "tab");
       btn.setAttribute("aria-selected", state.activeMode === t.id ? "true" : "false");
@@ -385,7 +401,7 @@
 
   async function saveAll(nextTabs, nextItems) {
     var saved = await state.invoke("ext_links_save", { tabs: nextTabs, items: nextItems });
-    state.tabs = (saved && Array.isArray(saved.tabs)) ? saved.tabs : nextTabs;
+    state.tabs = sanitizeCustomTabs((saved && Array.isArray(saved.tabs)) ? saved.tabs : nextTabs);
     state.items = (saved && Array.isArray(saved.items)) ? saved.items : nextItems;
     renderModeSwitch();
     renderSidebarLinks();
@@ -872,7 +888,7 @@
     if (!state.invoke) return { tabs: [], items: [] };
     try {
       var res = await state.invoke("ext_links_load");
-      state.tabs = (res && Array.isArray(res.tabs)) ? res.tabs : [];
+      state.tabs = sanitizeCustomTabs(res && res.tabs);
       state.items = (res && Array.isArray(res.items)) ? res.items : [];
     } catch (_) {
       state.tabs = [];
@@ -934,6 +950,7 @@
     MAX_TABS: MAX_TABS,
     ALLOWED_KINDS: ALLOWED_KINDS,
     migrateV1Tab: migrateV1Tab,
+    sanitizeCustomTabs: sanitizeCustomTabs,
     getAllTabOptions: getAllTabOptions,
     validateExtTabDraft: validateExtTabDraft,
     validateExtLinkDraft: validateExtLinkDraft,

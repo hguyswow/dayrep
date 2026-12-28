@@ -70,4 +70,14 @@ assert.ok(ext.checkAppExtWarning("app", "D:\\카톡\\작업일보(웹하드 발�
 assert.strictEqual(ext.checkAppExtWarning("app", "C:\\Windows\\notepad.exe"), "");
 assert.strictEqual(ext.checkAppExtWarning("file", "D:\\카톡\\작업일보(웹하드 발주처 보고).xlsx"), "");
 
+// 7. DR-138: 빈 이름 탭 추가 거부 및 손상된 빈 이름/기본ID 탭 자동 필터링
+assert.strictEqual(ext.validateExtTabDraft({ label: "" }, []).ok, false);
+assert.strictEqual(ext.validateExtTabDraft({ label: "   " }, []).ok, false);
+const sanitized = ext.sanitizeCustomTabs([
+  { id: "daily", name: "일일서류" },
+  { id: "tab_empty", label: "   " },
+  { id: "tab_ok", label: "현장자료" }
+]);
+assert.deepStrictEqual(sanitized, [{ id: "tab_ok", label: "현장자료" }]);
+
 console.log("extlinks.test.js: all tests passed");

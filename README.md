@@ -44,6 +44,14 @@
 | --- | --- | --- |
 | ![외부앱 바로가기](docs/screenshots/07_extlinks.png) | ![설정 AI연결](docs/screenshots/08_settings_ai.png) | ![사용가이드](docs/screenshots/09_guide.png) |
 
+| 증빙 · PDF 추가 및 현장사진 연결 | AI 모델 프리셋 · 기능별 지정 |
+| --- | --- |
+| ![증빙 PDF 및 현장사진 연결](docs/screenshots/10_ev_pdf_link.png) | ![AI 모델 프리셋](docs/screenshots/11_ai_preset.png) |
+
+| 증빙 PDF · 현장사진 연결 | AI 모델 프리셋 · 기능별 지정 | |
+| --- | --- | --- |
+| ![증빙 PDF 및 현장사진 연결](docs/screenshots/10_ev_pdf_link.png) | ![AI 모델 프리셋](docs/screenshots/11_ai_preset.png) | |
+
 ---
 
 ## 설치 및 실행

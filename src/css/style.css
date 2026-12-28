@@ -41,14 +41,16 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 
 .sidebar .btn-extlinks {
-  padding: 5px 11px;
+  padding: 4px 9px;
   font-size: 12px;
   font-weight: 600;
   line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
   background: linear-gradient(180deg, #334155 0%, #1e293b 100%);
   color: #f1f5f9;
   border: 1px solid #475569;
@@ -75,7 +77,9 @@ body {
 
 .sidebar-brand h1 {
   margin: 0;
-  font-size: 20px;
+  font-size: 17px;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
   color: #ffffff;
 }
 
