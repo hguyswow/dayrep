@@ -394,6 +394,28 @@ pub fn launch_ext_link(data_dir: &Path, id: &str) -> Result<(), String> {
     }
 }
 
+const ALLOWED_GUIDE_URLS: [&str; 3] = [
+    "https://opencode.ai/auth",
+    "https://openrouter.ai/keys",
+    "https://aistudio.google.com/apikey",
+];
+
+pub fn validate_guide_url(url: &str) -> Result<&'static str, String> {
+    let trimmed = url.trim();
+    ALLOWED_GUIDE_URLS
+        .iter()
+        .copied()
+        .find(|allowed| *allowed == trimmed)
+        .ok_or_else(|| "허용되지 않은 가이드 URL입니다.".to_string())
+}
+
+pub fn open_guide_url(url: &str) -> Result<(), String> {
+    let valid_url = validate_guide_url(url)?;
+    let mut cmd = Command::new("explorer.exe");
+    cmd.arg(valid_url);
+    spawn_command_detached(&mut cmd)
+}
+
 pub fn read_ext_link_image(data_dir: &Path, id: &str) -> Result<PhotoData, String> {
     let item = find_item_by_id(data_dir, id)?;
     if item.kind != "image" {
@@ -620,5 +642,35 @@ mod tests {
         assert!(!photo.base64.is_empty());
 
         assert!(read_ext_link_image(tmp.path(), "el_badimg").is_err());
+    }
+
+    #[test]
+    fn open_guide_url_allows_only_three_exact_urls() {
+        assert_eq!(
+            validate_guide_url("https://opencode.ai/auth").unwrap(),
+            "https://opencode.ai/auth"
+        );
+        assert_eq!(
+            validate_guide_url("https://openrouter.ai/keys").unwrap(),
+            "https://openrouter.ai/keys"
+        );
+        assert_eq!(
+            validate_guide_url("https://aistudio.google.com/apikey").unwrap(),
+            "https://aistudio.google.com/apikey"
+        );
+
+        let rejected = [
+            "",
+            "http://opencode.ai/auth",
+            "https://opencode.ai/auth?x=1",
+            "https://opencode.ai/auth & calc.exe",
+            "file:///C:/Windows/System32/calc.exe",
+            "javascript:alert(1)",
+            "https://example.com",
+        ];
+        for bad in rejected {
+            assert!(validate_guide_url(bad).is_err(), "should reject: {}", bad);
+            assert!(open_guide_url(bad).is_err(), "should reject open: {}", bad);
+        }
     }
 }

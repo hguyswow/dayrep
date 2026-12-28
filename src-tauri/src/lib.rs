@@ -174,6 +174,11 @@ fn ext_links_launch(app: tauri::AppHandle, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_guide_url(url: String) -> Result<(), String> {
+    extlinks::open_guide_url(&url)
+}
+
+#[tauri::command]
 fn ext_links_read_image(app: tauri::AppHandle, id: String) -> Result<PhotoData, String> {
     let data_dir = current_data_dir(&app)?;
     extlinks::read_ext_link_image(&data_dir, &id)
@@ -406,6 +411,7 @@ pub fn run() {
             ext_links_load,
             ext_links_save,
             ext_links_launch,
+            open_guide_url,
             ext_links_read_image,
             ext_links_pick,
         ])

@@ -250,6 +250,111 @@
           ]
         },
         {
+          title: "API 키 발급 방법 (OpenCode · OpenRouter · Gemini)",
+          blocks: [
+            {
+              type: "p",
+              text: "① API 키는 비밀번호와 같으니 다른 사람에게 보이거나 공유하지 마세요."
+            },
+            {
+              type: "p",
+              text: "② 발급 후 앱 **설정 → AI 연결 설정**에서 엔진 선택 → 키 붙여넣기 → **\"연결 테스트\"** → **\"설정 저장\"** 순서로 진행하세요."
+            },
+            {
+              type: "callout",
+              blocks: [
+                {
+                  type: "p",
+                  text: "③ **어떤 모델을 고를까 (추천)** — 모델 이름은 자주 바뀌므로 **\"목록 불러오기\"**에서 이름에 아래 글자가 들어간 최신 모델을 고르세요."
+                },
+                {
+                  type: "ul",
+                  items: [
+                    "**내용 생성(교육내용·위험성평가·T.B.M 등 글 만들기)**: **DeepSeek 계열의 flash(빠르고 가벼운) 모델**을 추천합니다. OpenCode나 OpenRouter의 모델 목록에서 이름에 `deepseek`와 `flash`가 들어간 모델이 있으면 그것을 고르고, 없으면 가장 최신 `deepseek` 모델을 고르세요.",
+                    "**이미지 인식(영수증·현장사진·PDF 증빙)과 무료로 시작**: **Gemini Flash 계열**을 추천합니다. 글과 이미지를 함께 읽을 수 있고 무료 등급이 있어 시작하기 좋습니다. OpenCode·OpenRouter 목록에서도 이름에 `gemini`와 `flash`가 들어간 모델을 고를 수 있습니다.",
+                    "글만 읽는 모델은 이미지를 읽지 못할 수 있습니다. **\"모델 프리셋\"**으로 글 생성은 DeepSeek flash, 이미지 인식은 Gemini Flash로 나누어 **기능별 AI 엔진 / 프리셋 지정**에 지정하면 가장 편합니다. 하나만 쓰고 싶다면 Gemini Flash 하나로 모두 처리할 수 있습니다."
+                  ]
+                }
+              ]
+            },
+            {
+              type: "fold",
+              title: "OpenCode (Zen) API 키 발급 방법",
+              blocks: [
+                { type: "link", url: "https://opencode.ai/auth", label: "🔗 발급 페이지 열기" },
+                { type: "p", text: "화면과 메뉴 이름은 서비스 사정에 따라 조금 다를 수 있습니다." },
+                {
+                  type: "ol",
+                  items: [
+                    "위 발급 페이지 링크에 접속합니다.",
+                    "계정을 만들거나 로그인합니다.",
+                    "결제 수단을 등록·충전합니다(사용한 만큼 내는 방식이며, 무료 모델도 일부 제공됩니다).",
+                    "대시보드에서 API 키를 생성하고 복사합니다.",
+                    "앱 **설정 → AI 연결 설정**에서 엔진 **OpenCode**를 선택하고 키를 붙여넣은 뒤 **\"연결 테스트\"** → **\"설정 저장\"**을 누릅니다."
+                  ]
+                },
+                {
+                  type: "ul",
+                  items: [
+                    "**자주 막히는 점**: 일부 무료 모델에서 `403`(무료 이용 제한) 오류가 나면 키 문제가 아니라 해당 모델의 이용 제한이므로 **\"목록 불러오기\"**로 다른 모델을 선택하세요."
+                  ]
+                }
+              ]
+            },
+            {
+              type: "fold",
+              title: "OpenRouter API 키 발급 방법",
+              blocks: [
+                { type: "link", url: "https://openrouter.ai/keys", label: "🔗 발급 페이지 열기" },
+                { type: "p", text: "화면과 메뉴 이름은 서비스 사정에 따라 조금 다를 수 있습니다." },
+                {
+                  type: "ol",
+                  items: [
+                    "위 발급 페이지 링크에 접속합니다.",
+                    "Google 계정 등으로 로그인합니다.",
+                    "**Keys** 메뉴로 이동해 **Create Key**를 누릅니다(이름은 아무거나 입력).",
+                    "생성된 키를 **그 자리에서 바로 복사**합니다(창을 닫으면 다시 볼 수 없을 수 있습니다).",
+                    "앱 **설정 → AI 연결 설정**에서 엔진 **OpenRouter**를 선택하고 키를 붙여넣은 뒤 **\"연결 테스트\"** → **\"설정 저장\"**을 누릅니다."
+                  ]
+                },
+                {
+                  type: "ul",
+                  items: [
+                    "이름 끝이 `:free`인 무료 모델은 크레딧 없이 하루 사용량 제한 안에서 사용할 수 있으며, 크레딧을 일정액 충전하면 한도가 늘어납니다.",
+                    "**자주 막히는 점**: 한도 초과(`429`) 오류가 나오면 다른 모델을 선택하거나 다음 날 다시 시도하세요."
+                  ]
+                }
+              ]
+            },
+            {
+              type: "fold",
+              title: "Google Gemini (AI Studio) API 키 발급 방법",
+              blocks: [
+                { type: "link", url: "https://aistudio.google.com/apikey", label: "🔗 발급 페이지 열기" },
+                { type: "p", text: "화면과 메뉴 이름은 서비스 사정에 따라 조금 다를 수 있습니다." },
+                {
+                  type: "ol",
+                  items: [
+                    "위 발급 페이지 링크에 접속합니다.",
+                    "Google 계정으로 로그인합니다.",
+                    "**\"API 키 만들기(Create API key)\"**를 누르고 프로젝트를 선택하거나 새로 만듭니다.",
+                    "생성된 키를 복사합니다.",
+                    "앱 **설정 → AI 연결 설정**에서 엔진 **Gemini**를 선택하고 키를 붙여넣은 뒤 **\"연결 테스트\"** → **\"설정 저장\"**을 누릅니다."
+                  ]
+                },
+                {
+                  type: "ul",
+                  items: [
+                    "무료 등급이 있어 카드 등록 없이 시작할 수 있습니다(분당·일일 한도가 있습니다).",
+                    "**자주 막히는 점**: 모델 단종 오류가 나면 설정에서 **\"목록 불러오기\"**를 눌러 현재 제공되는 모델을 다시 선택하세요.",
+                    "**주의**: 무료 등급은 입력 내용이 Google의 서비스 개선에 쓰일 수 있으므로, 근로자 실명 등 민감정보 전송에 유의하세요(앱 AI 도우미는 하루 데이터를 전송합니다)."
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
           title: "어디서 쓰나",
           blocks: [
             {
@@ -570,7 +675,7 @@
     }
   }
 
-  function renderBlock(parent, blk) {
+  function renderBlock(parent, blk, opts) {
     if (!blk) return;
     if (blk.type === "p") {
       var p = document.createElement("p");
@@ -623,11 +728,57 @@
       qaBox.appendChild(qP);
       qaBox.appendChild(aP);
       parent.appendChild(qaBox);
+    } else if (blk.type === "callout") {
+      var callout = document.createElement("div");
+      callout.className = "guide-callout";
+      (blk.blocks || []).forEach(function (childBlk) {
+        renderBlock(callout, childBlk, opts);
+      });
+      parent.appendChild(callout);
+    } else if (blk.type === "fold") {
+      var details = document.createElement("details");
+      details.className = "guide-fold";
+      var summary = document.createElement("summary");
+      summary.className = "guide-fold-summary";
+      appendInlineSafe(summary, blk.title || "");
+      details.appendChild(summary);
+      var body = document.createElement("div");
+      body.className = "guide-fold-body";
+      (blk.blocks || []).forEach(function (childBlk) {
+        renderBlock(body, childBlk, opts);
+      });
+      details.appendChild(body);
+      parent.appendChild(details);
+    } else if (blk.type === "link") {
+      var row = document.createElement("div");
+      row.className = "guide-link-row";
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "guide-link-btn";
+      btn.textContent = blk.label || "🔗 발급 페이지 열기";
+      var urlSpan = document.createElement("span");
+      urlSpan.className = "guide-link-url";
+      urlSpan.textContent = blk.url || "";
+      btn.addEventListener("click", function () {
+        var invokeFn = opts && typeof opts.invoke === "function" ? opts.invoke : null;
+        var toastFn = opts && typeof opts.showToast === "function" ? opts.showToast : null;
+        if (!invokeFn) {
+          if (toastFn) toastFn("주소를 복사해 브라우저에 붙여넣으세요", true);
+          return;
+        }
+        Promise.resolve(invokeFn("open_guide_url", { url: blk.url || "" })).catch(function () {
+          if (toastFn) toastFn("주소를 복사해 브라우저에 붙여넣으세요", true);
+        });
+      });
+      row.appendChild(btn);
+      row.appendChild(urlSpan);
+      parent.appendChild(row);
     }
   }
 
-  function render(container) {
+  function render(container, opts) {
     if (!container) return;
+    var renderOpts = opts || {};
     container.textContent = "";
 
     var layout = document.createElement("div");
@@ -686,12 +837,12 @@
         h3.textContent = sub.title;
         secEl.appendChild(h3);
         (sub.blocks || []).forEach(function (blk) {
-          renderBlock(secEl, blk);
+          renderBlock(secEl, blk, renderOpts);
         });
       });
 
       (sec.blocks || []).forEach(function (blk) {
-        renderBlock(secEl, blk);
+        renderBlock(secEl, blk, renderOpts);
       });
 
       main.appendChild(secEl);

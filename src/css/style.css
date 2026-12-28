@@ -3626,6 +3626,83 @@ textarea {
   color: #334155;
 }
 
+.guide-fold {
+  margin: 8px 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.guide-fold-summary {
+  padding: 9px 12px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+  cursor: pointer;
+  user-select: none;
+}
+
+.guide-fold[open] > .guide-fold-summary {
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.guide-fold-body {
+  padding: 10px 12px;
+  background: #ffffff;
+  border-radius: 0 0 8px 8px;
+}
+
+.guide-callout {
+  margin: 10px 0;
+  padding: 10px 14px;
+  border: 1px solid #fdba74;
+  border-left: 4px solid #ea580c;
+  border-radius: 8px;
+  background: #fff7ed;
+}
+
+.guide-callout .guide-p,
+.guide-callout .guide-list,
+.guide-callout li,
+.guide-callout strong {
+  color: #9a3412;
+}
+
+.guide-callout code {
+  color: #7c2d12;
+  background: #ffedd5;
+}
+
+.guide-link-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.guide-link-btn {
+  padding: 4px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1e40af;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.guide-link-btn:hover {
+  background: #dbeafe;
+}
+
+.guide-link-url {
+  font-size: 12.5px;
+  font-family: Consolas, monospace;
+  color: #334155;
+  user-select: text;
+}
+
 .guide-contact {
   margin-top: 24px;
   padding-top: 14px;

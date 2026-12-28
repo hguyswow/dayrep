@@ -23,7 +23,7 @@
 - **주기별 서류(산업안전보건관리비)**: 현장·월별 개시누계·갑지 자동 집계, 을지 항목 입력, 현장사진·증빙 카드(`Ctrl+V` 붙여넣기·항목 연결·고아 사진 정리), 영수증/사진 AI 인식(이미지·PDF, PDF는 쪽마다 증빙 1건) 후 검토 반영, 현장사진↔증빙 연결(증빙 기준 날짜·내용 자동 갱신), 증빙 PDF 추가·여러 장 선택 대지 이동, 을지 수량 분수 입력(1/2), 업로드 사진 A4 인쇄 기준 자동 축소·썸네일 캐시, 2열 A4 미리보기(`Ctrl+휠` 확대), 인쇄·PDF·엑셀(`.xlsx`) 내보내기, 폴더 단위 백업·복원.
 - **AI 도우미 확장**: 우하단 도우미 패널에서 서류 전체 내용 수정, 화면·날짜 이동, 산업안전관리비 항목 등록·수정·삭제, PDF·엑셀 내보내기·인쇄 요청(변경 작업은 항상 미리보기 후 **모두 적용** 클릭, **서류 수정 되돌리기** 지원).
 - **외부앱 바로가기**: 사이드바에서 자주 쓰는 앱(`.exe`, `.lnk` 등)·파일·폴더·URL·이미지를 상위 탭(일일서류/주기별 서류)과 사용자 탭으로 묶어 바로 실행.
-- **로컬·외부 AI 유연한 연결**: Hermes · LM Studio · Ollama(로컬 PC) 및 Gemini · OpenRouter · DeepSeek · OpenCode · Claude Code CLI 지원, 기능별 AI 엔진 지정, 모델 목록 자동 갱신.
+- **로컬·외부 AI 유연한 연결**: Hermes · LM Studio · Ollama(로컬 PC) 및 Gemini · OpenRouter · DeepSeek · OpenCode · Claude Code CLI 지원, 기능별 AI 엔진 지정, 모델 목록 자동 갱신(가이드에 키 발급 방법 포함).
 - **AI 모델 프리셋**: 이름+엔진+모델 묶음을 여러 개 만들어 두고, 기능별(교육내용·위험성평가·주기별 AI·도우미·일괄·이미지 인식)로 서로 다른 프리셋을 지정(API 키는 엔진당 하나를 공유).
 
 ---
@@ -44,13 +44,9 @@
 | --- | --- | --- |
 | ![외부앱 바로가기](docs/screenshots/07_extlinks.png) | ![설정 AI연결](docs/screenshots/08_settings_ai.png) | ![사용가이드](docs/screenshots/09_guide.png) |
 
-| 증빙 · PDF 추가 및 현장사진 연결 | AI 모델 프리셋 · 기능별 지정 |
-| --- | --- |
-| ![증빙 PDF 및 현장사진 연결](docs/screenshots/10_ev_pdf_link.png) | ![AI 모델 프리셋](docs/screenshots/11_ai_preset.png) |
-
-| 증빙 PDF · 현장사진 연결 | AI 모델 프리셋 · 기능별 지정 | |
+| 증빙 · PDF 추가 및 현장사진 연결 | AI 모델 프리셋 · 기능별 지정 | API 키 발급 가이드(접기/펼치기) |
 | --- | --- | --- |
-| ![증빙 PDF 및 현장사진 연결](docs/screenshots/10_ev_pdf_link.png) | ![AI 모델 프리셋](docs/screenshots/11_ai_preset.png) | |
+| ![증빙 PDF 및 현장사진 연결](docs/screenshots/10_ev_pdf_link.png) | ![AI 모델 프리셋](docs/screenshots/11_ai_preset.png) | ![API 키 발급 가이드](docs/screenshots/12_key_guide.png) |
 
 ---
 

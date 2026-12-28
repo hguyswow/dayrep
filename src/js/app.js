@@ -359,7 +359,10 @@
       if (guideView) {
         guideView.classList.remove("hidden");
         if (window.DayrepGuideUI && typeof window.DayrepGuideUI.render === "function") {
-          window.DayrepGuideUI.render(guideView);
+          window.DayrepGuideUI.render(guideView, {
+            invoke: getInvoke(),
+            showToast: showToast
+          });
         }
       }
     } else if (state.activeTab === "archive") {

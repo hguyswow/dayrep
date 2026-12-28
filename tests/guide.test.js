@@ -93,6 +93,53 @@ function runTests() {
   assert.strictEqual(nodes[2].tagName, "CODE");
   assert.strictEqual(nodes[2].textContent, "코드");
 
+  // 4. API 키 발급 방법 소절 + fold 3개 + 허용 URL 3개 + fold 내부 XSS 방지 테스트
+  const keySub = guide.GUIDE_SECTIONS[3].subsections.find(
+    (s) => s.title === "API 키 발급 방법 (OpenCode · OpenRouter · Gemini)"
+  );
+  assert.ok(keySub, "API key guide subsection missing");
+  const foldBlocks = (keySub.blocks || []).filter((b) => b.type === "fold");
+  assert.strictEqual(foldBlocks.length, 3, "expected 3 fold blocks for API key guide");
+
+  const expectedUrls = [
+    "https://opencode.ai/auth",
+    "https://openrouter.ai/keys",
+    "https://aistudio.google.com/apikey"
+  ];
+  const foundUrls = foldBlocks.map((fb) => {
+    const linkBlk = (fb.blocks || []).find((b) => b.type === "link");
+    return linkBlk ? linkBlk.url : "";
+  });
+  assert.deepStrictEqual(foundUrls, expectedUrls, "allowed guide URLs mismatch");
+
+  // fold 내부 <script> 문자열이 요소로 생성되지 않고 <details>/<a> 규칙 준수 확인
+  function walkNodes(el, fn) {
+    fn(el);
+    (el.children || []).forEach((c) => walkNodes(c, fn));
+  }
+  const origSummary = foldBlocks[0].blocks[1].text;
+  foldBlocks[0].blocks[1].text = "<script>alert(9)</script>안전한 텍스트";
+  global.document = {
+    createTextNode: (t) => ({ nodeType: 3, textContent: t }),
+    createElement: (tag) => makeMockEl(tag)
+  };
+  const foldContainer = makeMockEl("div");
+  guide.render(foldContainer);
+  delete global.document;
+  foldBlocks[0].blocks[1].text = origSummary;
+
+  const allTags = [];
+  walkNodes(foldContainer, (n) => {
+    if (n.tagName) allTags.push(n.tagName);
+  });
+  assert.ok(!allTags.includes("SCRIPT"), "script element must not be created inside fold");
+  assert.ok(!allTags.includes("A"), "anchor tag must not be used in guide");
+  assert.strictEqual(
+    allTags.filter((t) => t === "DETAILS").length,
+    3,
+    "3 details elements expected"
+  );
+
   console.log("guide.test.js: all tests passed", mdCounts);
 }
 
