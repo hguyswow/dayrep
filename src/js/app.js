@@ -447,7 +447,7 @@
     var titleEl = document.getElementById("placeholder-title");
     var descEl = document.getElementById("placeholder-desc");
     if (titleEl) {
-      titleEl.textContent = TAB_TITLES[state.activeTab] || "일일서류";
+      titleEl.textContent = TAB_TITLES[state.activeTab] || "안전서류 도우미";
     }
     if (descEl) {
       descEl.textContent = state.activeTab === "archive"

@@ -333,7 +333,7 @@
     var guideText = String(params.guideText || "").slice(0, MAX_GUIDE_LENGTH);
 
     var parts = [];
-    parts.push("당신은 건설현장 일일 안전서류 작성 앱 '일일서류'의 도우미입니다.");
+    parts.push("당신은 건설현장 일일·주기별 안전서류 작성 앱 \"안전서류 도우미\"의 도우미입니다.");
     parts.push("사용자의 질문에 한국어로 간결하고 명확하게 답변하십시오.");
     parts.push("");
     parts.push("[현재 화면 정보]");

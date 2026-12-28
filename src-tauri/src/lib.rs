@@ -39,7 +39,7 @@ async fn set_data_dir(app: tauri::AppHandle) -> Result<Option<String>, String> {
     let cfg_dir = app_config_dir(&app)?;
     let picked = tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
-            .set_title("일일서류 데이터 폴더 선택")
+            .set_title("안전서류 도우미 데이터 폴더 선택")
             .pick_folder()
     })
     .await
@@ -410,5 +410,5 @@ pub fn run() {
             ext_links_pick,
         ])
         .run(tauri::generate_context!())
-        .expect("일일서류 애플리케이션 실행 중 오류 발생");
+        .expect("안전서류 도우미 애플리케이션 실행 중 오류 발생");
 }

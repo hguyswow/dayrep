@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "일일서류",
+  "productName": "안전서류 도우미",
   "version": "0.1.0",
   "identifier": "com.dayrep.app",
   "build": {
@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "일일서류",
+        "title": "안전서류 도우미",
         "width": 1280,
         "height": 800,
         "minWidth": 1100,

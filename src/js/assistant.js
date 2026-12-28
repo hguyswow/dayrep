@@ -9,7 +9,7 @@
 
   root = root || (typeof globalThis !== "undefined" ? globalThis : window);
 
-  var WELCOME_TEXT = "안녕하세요! 안전서류 작성 앱 '일일서류' 도우미입니다. 사용법 질문, 모든 일일서류 내용 수정, 화면·날짜 이동, 산업안전관리비 항목 등록·수정·삭제, PDF·엑셀 내보내기·인쇄를 말로 요청하실 수 있습니다. 서류를 바꾸는 작업은 미리보기에서 '모두 적용'을 눌러야 반영됩니다.";
+  var WELCOME_TEXT = "안녕하세요! 안전서류 작성 앱 '안전서류 도우미'입니다. 사용법 질문, 모든 일일서류 내용 수정, 화면·날짜 이동, 산업안전관리비 항목 등록·수정·삭제, PDF·엑셀 내보내기·인쇄를 말로 요청하실 수 있습니다. 서류를 바꾸는 작업은 미리보기에서 '모두 적용'을 눌러야 반영됩니다.";
 
   function getAiConfig(ctx) {
     var rawSettings = (ctx && typeof ctx.getSettings === "function") ? ctx.getSettings() : null;
