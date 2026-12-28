@@ -435,6 +435,17 @@ pub async fn periodic_backup_restore(
 }
 
 #[tauri::command]
+pub async fn periodic_pdf_pages(data: String, max_side: Option<u32>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = super::pdf_extract::extract_pdf_pages_with_width(&data, max_side)
+            .map_err(|e| repo::api_err(400, e))?;
+        serde_json::to_value(res).map_err(|e| repo::api_err(500, format!("JSON 직렬화 실패: {}", e)))
+    })
+    .await
+    .map_err(|e| repo::api_err(500, format!("PDF 페이지 추출 작업 오류: {}", e)))?
+}
+
+#[tauri::command]
 pub async fn periodic_ai_analyze(
     app: tauri::AppHandle,
     month_id: i64,
@@ -443,12 +454,14 @@ pub async fn periodic_ai_analyze(
     hint_kind: Option<String>,
     engine: String,
     options: Option<crate::ai::AiOptions>,
+    text_content: Option<String>,
+    sha256_key: Option<String>,
 ) -> Result<Value, String> {
     let data_dir = crate::current_data_dir(&app)?;
     let secrets = crate::storage::load_secrets_raw(&data_dir).unwrap_or_default();
     let opts = options.unwrap_or_default();
     let hint = hint_kind.unwrap_or_else(|| "auto".to_string());
-    ai_extract::analyze_month_image(
+    ai_extract::analyze_month_evidence(
         &data_dir,
         month_id,
         &file_name,
@@ -457,6 +470,8 @@ pub async fn periodic_ai_analyze(
         &engine,
         &opts,
         &secrets,
+        text_content.as_deref(),
+        sha256_key.as_deref(),
     )
     .await
 }
@@ -489,4 +504,20 @@ pub async fn periodic_orphan_photos_delete(app: tauri::AppHandle) -> Result<Valu
     tauri::async_runtime::spawn_blocking(move || photos::delete_orphan_photos(&data_dir))
         .await
         .map_err(|e| repo::api_err(500, format!("고아 사진 삭제 작업 오류: {}", e)))?
+}
+
+#[tauri::command]
+pub async fn periodic_photos_shrink_preview(app: tauri::AppHandle) -> Result<Value, String> {
+    let data_dir = crate::current_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || photos::shrink_existing_photos_preview(&data_dir))
+        .await
+        .map_err(|e| repo::api_err(500, format!("사진 용량 조회 오류: {}", e)))?
+}
+
+#[tauri::command]
+pub async fn periodic_photos_shrink_apply(app: tauri::AppHandle) -> Result<Value, String> {
+    let data_dir = crate::current_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || photos::shrink_existing_photos_apply(&data_dir))
+        .await
+        .map_err(|e| repo::api_err(500, format!("사진 일괄 축소 오류: {}", e)))?
 }

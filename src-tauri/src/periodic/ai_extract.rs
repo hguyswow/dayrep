@@ -3,7 +3,7 @@ use super::domain::categories::GAPJI_CATEGORIES;
 use super::domain::photodate::format_photo_date;
 use super::photos::{apply_exif_orientation, check_dimensions_and_decode, extract_exif_meta};
 use super::repo::{api_err, fetch_month_dict, insert_item_in_conn, open_ready_db};
-use crate::ai::{ai_generate_with_images, AiImagePart, AiOptions};
+use crate::ai::{ai_generate_with_images, ai_generate_with_secrets, AiImagePart, AiOptions};
 use crate::storage::redact_secrets;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use image::codecs::jpeg::JpegEncoder;
@@ -348,19 +348,45 @@ pub fn apply_math_and_date_warnings(
     warnings
 }
 
+fn extract_data_url_mime_ext(data_b64: &str) -> Option<&'static str> {
+    let head = data_b64.trim_start();
+    let prefix = head.get(..head.find("base64,").unwrap_or(0))?;
+    let lower = prefix.to_ascii_lowercase();
+    if lower.contains("image/png") {
+        Some("png")
+    } else if lower.contains("image/jpeg") || lower.contains("image/jpg") {
+        Some("jpg")
+    } else if lower.contains("image/webp") {
+        Some("webp")
+    } else if lower.contains("image/bmp") {
+        Some("bmp")
+    } else {
+        None
+    }
+}
+
 fn sanitize_ext(file_name: &str) -> Result<String, String> {
+    sanitize_ext_with_mime(file_name, None)
+}
+
+fn sanitize_ext_with_mime(file_name: &str, mime_ext: Option<&str>) -> Result<String, String> {
     let ext = Path::new(file_name)
         .extension()
         .and_then(|s| s.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
-    if ext.is_empty() || !AI_ALLOWED_EXTS.contains(&ext.as_str()) {
-        return Err(api_err(
-            400,
-            "이미지 파일(JPG, PNG, WEBP, BMP)만 분석할 수 있습니다.",
-        ));
+    if !ext.is_empty() && AI_ALLOWED_EXTS.contains(&ext.as_str()) {
+        return Ok(ext);
     }
-    Ok(ext)
+    if let Some(m) = mime_ext {
+        if AI_ALLOWED_EXTS.contains(&m) {
+            return Ok(m.to_string());
+        }
+    }
+    Err(api_err(
+        400,
+        "이미지 파일(JPG, PNG, WEBP, BMP)만 분석할 수 있습니다.",
+    ))
 }
 
 pub fn preprocess_ai_image(
@@ -369,13 +395,23 @@ pub fn preprocess_ai_image(
     hint_kind: &str,
     month_ym: &str,
 ) -> Result<(AiImagePart, String, String), String> {
+    preprocess_ai_image_with_mime(file_name, raw_bytes, hint_kind, month_ym, None)
+}
+
+pub fn preprocess_ai_image_with_mime(
+    file_name: &str,
+    raw_bytes: &[u8],
+    hint_kind: &str,
+    month_ym: &str,
+    mime_ext: Option<&str>,
+) -> Result<(AiImagePart, String, String), String> {
     if raw_bytes.is_empty() {
         return Err(api_err(400, "빈 이미지 파일입니다."));
     }
     if raw_bytes.len() > MAX_AI_IMAGE_BYTES {
         return Err(api_err(400, "이미지 파일 크기는 20MB를 초과할 수 없습니다."));
     }
-    let _ext = sanitize_ext(file_name)?;
+    let _ext = sanitize_ext_with_mime(file_name, mime_ext)?;
     let exif_meta = extract_exif_meta(raw_bytes);
     let mut img = check_dimensions_and_decode(raw_bytes)?;
     img = apply_exif_orientation(img, exif_meta.orientation);
@@ -433,6 +469,33 @@ pub async fn analyze_month_image(
     options: &AiOptions,
     secrets: &BTreeMap<String, String>,
 ) -> Result<Value, String> {
+    analyze_month_evidence(
+        data_dir,
+        month_id,
+        file_name,
+        data_b64,
+        hint_kind,
+        engine,
+        options,
+        secrets,
+        None,
+        None,
+    )
+    .await
+}
+
+pub async fn analyze_month_evidence(
+    data_dir: &Path,
+    month_id: i64,
+    file_name: &str,
+    data_b64: &str,
+    hint_kind: &str,
+    engine: &str,
+    options: &AiOptions,
+    secrets: &BTreeMap<String, String>,
+    text_content: Option<&str>,
+    sha256_key: Option<&str>,
+) -> Result<Value, String> {
     let db_file = super::db_path(data_dir);
     if !db_file.is_file() {
         return Err(api_err(404, "월을 찾을 수 없습니다."));
@@ -449,18 +512,45 @@ pub async fn analyze_month_image(
         .ok_or_else(|| api_err(404, "월을 찾을 수 없습니다."))?
     };
 
-    let clean_b64 = data_b64
-        .split_once("base64,")
-        .map(|(_, b)| b)
-        .unwrap_or(data_b64)
-        .trim();
-    let raw_bytes = STANDARD
-        .decode(clean_b64)
-        .map_err(|e| api_err(400, format!("base64 디코딩 실패: {}", e)))?;
+    let trimmed_text = text_content.map(|s| s.trim()).filter(|s| !s.is_empty());
+    let custom_sha = sha256_key.map(|s| s.trim()).filter(|s| !s.is_empty());
 
-    let sha256 = sha256_hex(&raw_bytes);
-    let (img_part, base_user_text, safe_name) =
-        preprocess_ai_image(file_name, &raw_bytes, hint_kind, &ym)?;
+    let (img_part_opt, base_user_text, safe_name, sha256) = if let Some(txt) = trimmed_text {
+        let safe_name = Path::new(file_name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("document.pdf")
+            .to_string();
+        let computed_sha = custom_sha
+            .map(str::to_string)
+            .unwrap_or_else(|| sha256_hex(txt.as_bytes()));
+        let hint_label = match hint_kind {
+            "site_photo" => "현장사진/증빙(가능 시 영수증 항목 판별)",
+            _ => "영수증/거래명세서/증빙문서",
+        };
+        let prompt = format!(
+            "대상 연월: {}\n힌트: {}\n아래 PDF 페이지에서 추출한 텍스트를 분석하여 JSON 스키마에 맞게 추출하세요.\n\n[추출 텍스트]\n{}",
+            ym, hint_label, txt
+        );
+        (None, prompt, safe_name, computed_sha)
+    } else {
+        let clean_b64 = data_b64
+            .split_once("base64,")
+            .map(|(_, b)| b)
+            .unwrap_or(data_b64)
+            .trim();
+        let raw_bytes = STANDARD
+            .decode(clean_b64)
+            .map_err(|e| api_err(400, format!("base64 디코딩 실패: {}", e)))?;
+
+        let computed_sha = custom_sha
+            .map(str::to_string)
+            .unwrap_or_else(|| sha256_hex(&raw_bytes));
+        let mime_ext = extract_data_url_mime_ext(data_b64);
+        let (img_part, base_user_text, safe_name) =
+            preprocess_ai_image_with_mime(file_name, &raw_bytes, hint_kind, &ym, mime_ext)?;
+        (Some(img_part), base_user_text, safe_name, computed_sha)
+    };
 
     let already_applied: Option<Value> = {
         let conn = open_readonly(&db_file)?;
@@ -483,7 +573,6 @@ pub async fn analyze_month_image(
     };
 
     let system_prompt = build_system_prompt();
-    let images = [img_part];
     let secret_vals: Vec<&str> = secrets.values().map(String::as_str).collect();
 
     let mut parsed: Option<Value> = None;
@@ -503,18 +592,28 @@ pub async fn analyze_month_image(
             base_user_text.clone()
         };
 
-        let resp = ai_generate_with_images(
-            engine,
-            &system_prompt,
-            &prompt_to_send,
-            &images,
-            options,
-            secrets,
-        )
-        .await
-        .map_err(|e| api_err(502, redact_secrets(&e, &secret_vals)))?;
+        let resp_text = if let Some(ref img_part) = img_part_opt {
+            let images = [img_part.clone()];
+            ai_generate_with_images(
+                engine,
+                &system_prompt,
+                &prompt_to_send,
+                &images,
+                options,
+                secrets,
+            )
+            .await
+            .map_err(|e| api_err(502, redact_secrets(&e, &secret_vals)))?
+            .text
+        } else {
+            let combined_prompt = format!("{}\n\n{}", system_prompt, prompt_to_send);
+            ai_generate_with_secrets(engine, &combined_prompt, options, secrets)
+                .await
+                .map_err(|e| api_err(502, redact_secrets(&e, &secret_vals)))?
+                .text
+        };
 
-        match parse_and_validate_ai_json(&resp.text) {
+        match parse_and_validate_ai_json(&resp_text) {
             Ok(v) => {
                 parsed = Some(v);
                 break;
@@ -537,7 +636,7 @@ pub async fn analyze_month_image(
     let mut out = json!({
         "ok": true,
         "filename": safe_name,
-        "is_image": true,
+        "is_image": img_part_opt.is_some(),
         "sha256": sha256,
         "result": result_val,
         "warnings": warnings
@@ -555,7 +654,8 @@ fn save_ai_photo_file(
     file_name: &str,
     data_b64: &str,
 ) -> Result<(PathBuf, String, String), String> {
-    let ext = sanitize_ext(file_name)?;
+    let mime_ext = extract_data_url_mime_ext(data_b64);
+    let ext = sanitize_ext_with_mime(file_name, mime_ext)?;
     let clean_b64 = data_b64
         .split_once("base64,")
         .map(|(_, b)| b)
@@ -795,49 +895,52 @@ pub fn apply_month_ai_candidates(
                     let b64 = cobj
                         .get("data")
                         .and_then(|v| v.as_str())
-                        .ok_or_else(|| api_err(400, "증빙 첨부에는 이미지 data가 필요합니다."))?;
-                    let fname = cobj
-                        .get("file_name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("evidence.jpg");
-                    let (abs_path, rel_path, shot_date) =
-                        save_ai_photo_file(data_dir, site_id, &ym, fname, b64)?;
-                    created_files.push(abs_path);
+                        .unwrap_or("")
+                        .trim();
+                    if !b64.is_empty() {
+                        let fname = cobj
+                            .get("file_name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("evidence.jpg");
+                        let (abs_path, rel_path, shot_date) =
+                            save_ai_photo_file(data_dir, site_id, &ym, fname, b64)?;
+                        created_files.push(abs_path);
 
-                    let ev_src = ev_obj.unwrap_or(cobj);
-                    let ev_date_raw = ev_src
-                        .get("date")
-                        .or_else(|| ev_src.get("evidence_date"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let ev_date = format_photo_date(ev_date_raw);
-                    let ev_amount: Option<i64> = ev_src
-                        .get("amount")
-                        .or_else(|| ev_src.get("evidence_amount"))
-                        .and_then(|v| v.as_i64());
-                    let ev_content = ev_src
-                        .get("content")
-                        .or_else(|| ev_src.get("evidence_content"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
+                        let ev_src = ev_obj.unwrap_or(cobj);
+                        let ev_date_raw = ev_src
+                            .get("date")
+                            .or_else(|| ev_src.get("evidence_date"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let ev_date = format_photo_date(ev_date_raw);
+                        let ev_amount: Option<i64> = ev_src
+                            .get("amount")
+                            .or_else(|| ev_src.get("evidence_amount"))
+                            .and_then(|v| v.as_i64());
+                        let ev_content = ev_src
+                            .get("content")
+                            .or_else(|| ev_src.get("evidence_content"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
 
-                    conn.execute(
-                        "INSERT INTO photos (month_id, kind, file_path, location, taken_date, shot_date, content, amount, item_id, rotation, stamp, sort_order)
-                         VALUES (?1, 'evidence', ?2, '', ?3, ?4, ?5, ?6, ?7, 0, 0, ?8)",
-                        params![month_id, rel_path, ev_date, shot_date, ev_content, ev_amount, first_item_id, next_ev_order],
-                    )
-                    .map_err(|e| api_err(500, format!("증빙사진 등록 실패: {}", e)))?;
-                    let new_photo_id = conn.last_insert_rowid();
-                    for iid in &cand_item_ids {
                         conn.execute(
-                            "UPDATE items SET source_photo_id = ?1 WHERE id = ?2 AND month_id = ?3",
-                            params![new_photo_id, iid, month_id],
+                            "INSERT INTO photos (month_id, kind, file_path, location, taken_date, shot_date, content, amount, item_id, rotation, stamp, sort_order)
+                             VALUES (?1, 'evidence', ?2, '', ?3, ?4, ?5, ?6, ?7, 0, 0, ?8)",
+                            params![month_id, rel_path, ev_date, shot_date, ev_content, ev_amount, first_item_id, next_ev_order],
                         )
-                        .map_err(|e| api_err(500, format!("항목 출처 기록 실패: {}", e)))?;
+                        .map_err(|e| api_err(500, format!("증빙사진 등록 실패: {}", e)))?;
+                        let new_photo_id = conn.last_insert_rowid();
+                        for iid in &cand_item_ids {
+                            conn.execute(
+                                "UPDATE items SET source_photo_id = ?1 WHERE id = ?2 AND month_id = ?3",
+                                params![new_photo_id, iid, month_id],
+                            )
+                            .map_err(|e| api_err(500, format!("항목 출처 기록 실패: {}", e)))?;
+                        }
+                        created_photo_ids.push(new_photo_id);
+                        next_ev_order += 1;
+                        cand_created_photos += 1;
                     }
-                    created_photo_ids.push(new_photo_id);
-                    next_ev_order += 1;
-                    cand_created_photos += 1;
                 }
             }
 
@@ -1111,5 +1214,315 @@ mod tests {
             .count();
         assert_eq!(attached_count, 2);
         assert_eq!(unattached_count, 1);
+    }
+
+    fn spawn_mock_ai_server(reply_json: String) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://127.0.0.1:{}/v1", addr.port());
+
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut content_len: Option<usize> = None;
+            let mut header_end: Option<usize> = None;
+            loop {
+                match stream.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                let hdr = String::from_utf8_lossy(&buf[..pos]);
+                                for line in hdr.lines() {
+                                    if let Some((k, v)) = line.split_once(':') {
+                                        if k.trim().eq_ignore_ascii_case("content-length") {
+                                            content_len = v.trim().parse::<usize>().ok();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let (Some(he), Some(cl)) = (header_end, content_len) {
+                            if buf.len() >= he + cl {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+
+            let body = serde_json::json!({
+                "choices": [{
+                    "message": { "content": reply_json }
+                }]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            String::from_utf8_lossy(&buf).to_string()
+        });
+
+        (url, handle)
+    }
+
+    fn build_korean_tounicode_pdf(chars: &[(u16, char)]) -> Vec<u8> {
+        use lopdf::content::{Content, Operation};
+        use lopdf::{dictionary, Object, Stream};
+
+        let mut doc = lopdf::Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+
+        let mut cmap_lines = String::from(
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
+        );
+        cmap_lines.push_str(&format!("{} beginbfchar\n", chars.len()));
+        let mut hex_str = Vec::with_capacity(chars.len() * 2);
+        for (cid, ch) in chars {
+            cmap_lines.push_str(&format!("<{:04X}> <{:04X}>\n", cid, *ch as u32));
+            hex_str.push((*cid >> 8) as u8);
+            hex_str.push((*cid & 0xFF) as u8);
+        }
+        cmap_lines.push_str("endbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+
+        let tounicode_id = doc.add_object(Stream::new(dictionary! {}, cmap_lines.into_bytes()));
+        let cid_font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "CIDFontType2",
+            "BaseFont" => "MalgunGothic",
+            "CIDSystemInfo" => dictionary! {
+                "Registry" => Object::string_literal("Adobe"),
+                "Ordering" => Object::string_literal("Identity"),
+                "Supplement" => 0,
+            },
+        });
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type0",
+            "BaseFont" => "MalgunGothic",
+            "Encoding" => "Identity-H",
+            "DescendantFonts" => vec![cid_font_id.into()],
+            "ToUnicode" => tounicode_id,
+        });
+        let resources_id = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+        });
+        let content = Content {
+            operations: vec![
+                Operation::new("BT", vec![]),
+                Operation::new("Tf", vec!["F1".into(), 12.into()]),
+                Operation::new("Td", vec![50.into(), 750.into()]),
+                Operation::new("Tj", vec![Object::String(hex_str, lopdf::StringFormat::Hexadecimal)]),
+                Operation::new("ET", vec![]),
+            ],
+        };
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Contents" => content_id,
+            "Resources" => resources_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    }
+
+    fn build_scanned_image_only_pdf() -> Vec<u8> {
+        use lopdf::content::{Content, Operation};
+        use lopdf::{dictionary, Object, Stream};
+
+        let mut doc = lopdf::Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        // 4x4 RGB raw image XObject
+        let img_pixels = vec![200u8; 4 * 4 * 3];
+        let img_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 4,
+                "Height" => 4,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+            },
+            img_pixels,
+        ));
+        let resources_id = doc.add_object(dictionary! {
+            "XObject" => dictionary! { "Im1" => img_id },
+        });
+        let content = Content {
+            operations: vec![
+                Operation::new("q", vec![]),
+                Operation::new("cm", vec![400.into(), 0.into(), 0.into(), 400.into(), 50.into(), 200.into()]),
+                Operation::new("Do", vec!["Im1".into()]),
+                Operation::new("Q", vec![]),
+            ],
+        };
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Contents" => content_id,
+            "Resources" => resources_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn pdf_text_receipt_korean_e2e_with_mock_ai() {
+        let dir = TestDir::new("pdf_text_kor");
+        let s = create_site(&dir.0, json!({ "name": "합성PDF현장1", "safety_budget": 1_000_000 })).unwrap();
+        let sid = s["id"].as_i64().unwrap();
+        let m = create_month(&dir.0, sid, json!({ "ym": "2026-04" })).unwrap();
+        let mid = m["id"].as_i64().unwrap();
+
+        let sample = "안전관리비영수증거래처테스트상사합계금액165000원부가세15000원공급가150000원품목안전모10개";
+        let pairs: Vec<(u16, char)> = sample
+            .chars()
+            .enumerate()
+            .map(|(i, c)| ((i as u16) + 1, c))
+            .collect();
+        let pdf_bytes = build_korean_tounicode_pdf(&pairs);
+        let extracted = super::super::pdf_extract::extract_pdf_pages_from_bytes(&pdf_bytes)
+            .expect("korean electronic PDF should extract");
+        assert_eq!(extracted.page_count, 1);
+        let p = &extracted.pages[0];
+        assert!(
+            p.text.chars().filter(|c| !c.is_whitespace()).count() >= 40,
+            "extracted korean text too short: {}",
+            p.text
+        );
+        assert!(
+            p.readable_ratio >= 0.5,
+            "readable_ratio should be >= 0.5 for korean electronic PDF, got {}",
+            p.readable_ratio
+        );
+
+        let reply = r#"{"kind":"receipt","vendor":"테스트상사","date":"2026-04-01","total_with_vat":165000,"lines":[{"category":3,"used_date":"2026-04-01","description":"안전모 10개","qty":10,"unit_price":15000,"supply_amount":150000}]}"#.to_string();
+        let (base_url, srv) = spawn_mock_ai_server(reply);
+
+        let opts = AiOptions {
+            base_url: Some(base_url),
+            model: Some("mock-text-model".to_string()),
+            ..Default::default()
+        };
+        let secrets = BTreeMap::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let res = rt
+            .block_on(analyze_month_evidence(
+                &dir.0,
+                mid,
+                "korean_receipt_p1.png",
+                "",
+                "receipt",
+                "lmstudio",
+                &opts,
+                &secrets,
+                Some(&p.text),
+                Some(&p.sha256_page),
+            ))
+            .expect("text path analyze should succeed");
+
+        let req_raw = srv.join().unwrap();
+        assert!(req_raw.contains("mock-text-model"));
+        assert_eq!(res["is_image"], false);
+        assert_eq!(res["sha256"], p.sha256_page);
+        assert_eq!(res["result"]["kind"], "receipt");
+        assert_eq!(res["result"]["lines"][0]["description"], "안전모 10개");
+    }
+
+    #[test]
+    fn pdf_scanned_image_only_e2e_with_mock_ai() {
+        let dir = TestDir::new("pdf_scan_img");
+        let s = create_site(&dir.0, json!({ "name": "합성PDF현장2", "safety_budget": 1_000_000 })).unwrap();
+        let sid = s["id"].as_i64().unwrap();
+        let m = create_month(&dir.0, sid, json!({ "ym": "2026-04" })).unwrap();
+        let mid = m["id"].as_i64().unwrap();
+
+        let pdf_bytes = build_scanned_image_only_pdf();
+        let extracted = super::super::pdf_extract::extract_pdf_pages_from_bytes(&pdf_bytes)
+            .expect("scanned PDF should extract");
+        assert_eq!(extracted.page_count, 1);
+        let p = &extracted.pages[0];
+        assert!(p.text.trim().is_empty(), "scanned PDF should have no text");
+        let img_url = p
+            .image_data_url
+            .as_ref()
+            .expect("WinRT should render scanned PDF to PNG");
+        assert!(img_url.starts_with("data:image/png;base64,"));
+
+        let reply = r#"{"kind":"receipt","vendor":"스캔상사","date":"2026-04-02","total_with_vat":110000,"lines":[{"category":2,"used_date":"2026-04-02","description":"안전표지판","qty":2,"unit_price":50000,"supply_amount":100000}]}"#.to_string();
+        let (base_url, srv) = spawn_mock_ai_server(reply);
+
+        let opts = AiOptions {
+            base_url: Some(base_url),
+            model: Some("mock-vision-model".to_string()),
+            ..Default::default()
+        };
+        let secrets = BTreeMap::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // 일부러 구버전 displayName('scan.pdf (p.1)')을 넘겨도 data:image/png MIME 방어로 성공하는지 함께 검증
+        let res = rt
+            .block_on(analyze_month_evidence(
+                &dir.0,
+                mid,
+                "scan.pdf (p.1)",
+                img_url,
+                "receipt",
+                "lmstudio",
+                &opts,
+                &secrets,
+                None,
+                Some(&p.sha256_page),
+            ))
+            .expect("scanned PDF image path analyze should succeed");
+
+        let req_raw = srv.join().unwrap();
+        assert!(req_raw.contains("image_url"));
+        assert_eq!(res["is_image"], true);
+        assert_eq!(res["sha256"], p.sha256_page);
+        assert_eq!(res["result"]["kind"], "receipt");
+        assert_eq!(res["result"]["lines"][0]["description"], "안전표지판");
     }
 }

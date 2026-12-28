@@ -2,8 +2,18 @@
   "use strict";
 
   var MAX_PHOTO_BYTES = 20 * 1024 * 1024;
+  var MAX_PDF_BYTES = 50 * 1024 * 1024;
   var ALLOWED_EXTS = ["jpg", "jpeg", "png", "webp", "bmp", "gif"];
   var MAX_THUMB_CONCURRENCY = 3;
+
+  function buildPdfPageSafeFileName(fileName, page) {
+    var stem = String(fileName || "document")
+      .replace(/\.[^.\/\\]+$/, "")
+      .replace(/[^a-zA-Z0-9가-힣_-]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    if (!stem) stem = "document";
+    return stem + "_p" + String(page || 1) + ".png";
+  }
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -17,17 +27,17 @@
     var name = String(file.name || "");
     var dot = name.lastIndexOf(".");
     var ext = dot !== -1 ? name.slice(dot + 1).trim().toLowerCase() : "";
+    var size = Number(file.size || 0);
     if (ext === "pdf") {
-      return {
-        ok: false,
-        isPdf: true,
-        reason: "증빙은 이미지만 지원합니다 — PDF 는 이미지로 저장하거나 캡처해 붙여넣어 주세요"
-      };
+      if (size <= 0) return { ok: false, isPdf: true, reason: "빈 PDF 파일입니다." };
+      if (size > MAX_PDF_BYTES) {
+        return { ok: false, isPdf: true, reason: "PDF 파일 크기가 50MB를 초과합니다." };
+      }
+      return { ok: true, ext: "pdf", isPdf: true };
     }
     if (!ext || ALLOWED_EXTS.indexOf(ext) === -1) {
       return { ok: false, reason: "지원하지 않는 확장자입니다: " + (ext || "없음") };
     }
-    var size = Number(file.size || 0);
     if (size <= 0) return { ok: false, reason: "빈 파일입니다." };
     if (size > MAX_PHOTO_BYTES) return { ok: false, reason: "파일 크기가 20MB를 초과합니다." };
     return { ok: true, ext: ext };
@@ -121,6 +131,7 @@
   var container = null;
   var lastRenderedMonthId = null;
   var selectedBoardId = null;
+  var selectedPhotoIds = {};
   var isTabActive = false;
   var currentMonthData = null;
   var debouncers = {};
@@ -131,6 +142,7 @@
 
   var boardsBarEl = null;
   var boardSettingsEl = null;
+  var bulkToolbarEl = null;
   var statusEl = null;
   var countEl = null;
   var listEl = null;
@@ -212,9 +224,28 @@
   function markThumbFailed(imgEl) {
     if (!imgEl) return;
     imgEl.classList.add("sc-photo-thumb-failed");
+    imgEl.classList.add("hidden");
     var box = imgEl.parentElement;
-    if (box && !box.querySelector(".sc-thumb-fail")) {
-      box.appendChild(el("span", "sc-thumb-fail", "미리보기 실패"));
+    if (box) {
+      var ld = box.querySelector(".sc-thumb-loading");
+      if (ld) ld.remove();
+      if (!box.querySelector(".sc-thumb-fail")) {
+        var failSpan = el("span", "sc-thumb-fail", "미리보기 실패");
+        if (imgEl._thumbMeta) {
+          failSpan.title = "클릭하여 다시 불러오기";
+          failSpan.style.cursor = "pointer";
+          failSpan.addEventListener("click", function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            clearThumbFailed(imgEl);
+            if (!box.querySelector(".sc-thumb-loading")) {
+              box.appendChild(el("span", "sc-thumb-loading muted", "불러오는 중"));
+            }
+            enqueueThumbLoad(imgEl._thumbMeta.pid, imgEl._thumbMeta.rotation, imgEl);
+          });
+        }
+        box.appendChild(failSpan);
+      }
     }
   }
 
@@ -223,6 +254,8 @@
     imgEl.classList.remove("sc-photo-thumb-failed");
     var box = imgEl.parentElement;
     if (box) {
+      var ld = box.querySelector(".sc-thumb-loading");
+      if (ld) ld.remove();
       var failEl = box.querySelector(".sc-thumb-fail");
       if (failEl) failEl.remove();
     }
@@ -230,11 +263,15 @@
 
   function applyThumbUrl(task, url) {
     clearThumbFailed(task.imgEl);
-    if (task.imgEl) task.imgEl.src = url;
+    if (task.imgEl) {
+      task.imgEl.classList.remove("hidden");
+      task.imgEl.src = url;
+    }
     if (listEl) {
       var cards = listEl.querySelectorAll('.sc-ev-card[data-photo-id="' + task.pid + '"] .sc-photo-thumb');
       for (var i = 0; i < cards.length; i++) {
         clearThumbFailed(cards[i]);
+        cards[i].classList.remove("hidden");
         if (!cards[i].getAttribute("src")) cards[i].src = url;
       }
     }
@@ -287,10 +324,14 @@
   }
 
   function enqueueThumbLoad(pid, rotation, imgEl) {
+    if (imgEl) imgEl._thumbMeta = { pid: pid, rotation: rotation };
     var key = pid + ":" + normalizeRotation(rotation);
     if (thumbCache[key]) {
       clearThumbFailed(imgEl);
-      if (imgEl) imgEl.src = thumbCache[key];
+      if (imgEl) {
+        imgEl.classList.remove("hidden");
+        imgEl.src = thumbCache[key];
+      }
       return;
     }
     var mid = ctx && ctx.getMonthId ? ctx.getMonthId() : null;
@@ -326,14 +367,60 @@
     var failures = [];
     var uploadedCount = 0;
     var targetBoardId = selectedBoardId;
+    var invoke = (global.__TAURI__ && global.__TAURI__.core && global.__TAURI__.core.invoke)
+      || (global.__TAURI__ && global.__TAURI__.invoke)
+      || (global.__TAURI_INTERNALS__ && global.__TAURI_INTERNALS__.invoke)
+      || null;
+
     for (var i = 0; i < files.length; i++) {
       var f = files[i];
-      if (statusEl) statusEl.textContent = (i + 1) + "/" + files.length + " 업로드 중…";
       var v = validateEvidenceFile(f);
       if (!v.ok) {
-        failures.push(v.isPdf ? v.reason : (f.name + " (" + v.reason + ")"));
+        failures.push(f.name ? (f.name + " (" + v.reason + ")") : v.reason);
         continue;
       }
+      if (v.isPdf) {
+        if (!invoke) {
+          failures.push(f.name + " (PDF 변환 기능은 데스크톱 앱에서만 사용할 수 있습니다)");
+          continue;
+        }
+        try {
+          if (statusEl) statusEl.textContent = "PDF 페이지 추출 중… (" + f.name + ")";
+          var pdfDataUrl = await readFileAsDataUrl(f);
+          var pdfRes = await invoke("periodic_pdf_pages", { data: pdfDataUrl, maxSide: 2400 });
+          var pages = (pdfRes && Array.isArray(pdfRes.pages)) ? pdfRes.pages : [];
+          if (pages.length === 0) {
+            failures.push(f.name + " (PDF에 페이지가 없습니다.)");
+            continue;
+          }
+          for (var pi = 0; pi < pages.length; pi++) {
+            var pg = pages[pi];
+            if (statusEl) statusEl.textContent = "PDF 처리 중 (" + (pi + 1) + "/" + pages.length + ")";
+            if (!pg || !pg.image_data_url) {
+              failures.push(f.name + " " + (pg && pg.page ? pg.page : pi + 1) + "쪽 (렌더링 실패)");
+              continue;
+            }
+            try {
+              await ctx.scApi("POST", "/api/months/" + mid + "/photos", {
+                kind: "evidence",
+                board_id: targetBoardId,
+                file_name: buildPdfPageSafeFileName(f.name, pg.page || (pi + 1)),
+                data: pg.image_data_url,
+                last_modified_ms: Number(f.lastModified || 0)
+              });
+              uploadedCount++;
+            } catch (upErr) {
+              failures.push(f.name + " " + (pg.page || (pi + 1)) + "쪽 (" + formatErr(upErr) + ")");
+            }
+            await new Promise(function (r) { setTimeout(r, 0); });
+          }
+        } catch (pdfErr) {
+          failures.push(f.name + " (" + formatErr(pdfErr) + ")");
+        }
+        continue;
+      }
+
+      if (statusEl) statusEl.textContent = (i + 1) + "/" + files.length + " 업로드 중…";
       try {
         var dataUrl = await readFileAsDataUrl(f);
         await ctx.scApi("POST", "/api/months/" + mid + "/photos", {
@@ -416,6 +503,7 @@
     defBtn.type = "button";
     defBtn.addEventListener("click", function () {
       selectedBoardId = null;
+      selectedPhotoIds = {};
       renderBoardsBar();
       renderCards();
     });
@@ -428,6 +516,7 @@
       btn.setAttribute("data-board-id", String(b.id));
       btn.addEventListener("click", function () {
         selectedBoardId = b.id;
+        selectedPhotoIds = {};
         renderBoardsBar();
         renderCards();
       });
@@ -537,6 +626,8 @@
   function attachModalDismiss(backdrop) {
     var onKey = function (e) {
       if (e.key === "Escape") {
+        var overlayEl = document.getElementById("sc-ev-lightbox-overlay");
+        if (overlayEl && backdrop.id !== "sc-ev-lightbox-overlay") return;
         cleanup();
         backdrop.remove();
       }
@@ -555,20 +646,31 @@
     return cleanup;
   }
 
-  function openPreviewLightbox(evPhoto) {
+  function openPreviewLightbox(evPhoto, opts) {
     if (!evPhoto || !ctx || !ctx.scApi) return;
-    closeEvidenceModals();
+    var options = opts || {};
+    var isOverlay = Boolean(options.overlay);
+    if (!isOverlay) {
+      closeEvidenceModals();
+    } else {
+      var prevOverlay = document.getElementById("sc-ev-lightbox-overlay");
+      if (prevOverlay) {
+        if (typeof prevOverlay._cleanupModal === "function") prevOverlay._cleanupModal();
+        prevOverlay.remove();
+      }
+    }
 
     var backdrop = el("div", "sc-modal-backdrop");
-    backdrop.id = "sc-ev-lightbox-modal";
+    backdrop.id = isOverlay ? "sc-ev-lightbox-overlay" : "sc-ev-lightbox-modal";
+    if (isOverlay) backdrop.style.zIndex = "10020";
     var cleanup = attachModalDismiss(backdrop);
 
     var box = el("div", "sc-modal-box sc-ev-lightbox-box");
     var head = el("div", "sc-ev-lightbox-head");
-    head.appendChild(el("h3", "sc-modal-title", "증빙사진 미리보기"));
+    head.appendChild(el("h3", "sc-modal-title", options.title || "증빙사진 미리보기"));
     var closeBtn = el("button", "btn-secondary sc-btn sc-btn-xs", "×");
     closeBtn.type = "button";
-    closeBtn.id = "btn-sc-ev-lightbox-close";
+    closeBtn.id = isOverlay ? "btn-sc-ev-lightbox-overlay-close" : "btn-sc-ev-lightbox-close";
     closeBtn.setAttribute("aria-label", "닫기");
     closeBtn.addEventListener("click", function () {
       cleanup();
@@ -577,10 +679,16 @@
     head.appendChild(closeBtn);
     box.appendChild(head);
 
+    if (options.metaText) {
+      var metaEl = el("div", "muted sc-ev-lightbox-meta", options.metaText);
+      metaEl.style.marginBottom = "8px";
+      box.appendChild(metaEl);
+    }
+
     var body = el("div", "sc-ev-lightbox-body");
     var statusTxt = el("div", "muted", "이미지를 불러오는 중…");
     var fullImg = el("img", "sc-ev-lightbox-img hidden");
-    fullImg.alt = "증빙사진 미리보기";
+    fullImg.alt = options.title || "증빙사진 미리보기";
     body.appendChild(statusTxt);
     body.appendChild(fullImg);
     box.appendChild(body);
@@ -615,9 +723,20 @@
     var cleanup = attachModalDismiss(backdrop);
     var card = el("div", "sc-modal-box sc-ev-links-card");
     card.appendChild(el("h3", "sc-modal-title", "현장사진 연결 선택"));
-    card.appendChild(el("div", "muted sc-ev-links-sub", "연결할 현장사진을 선택하세요 (내용이 비어 있으면 증빙 내용이 복사됩니다)."));
+    var subNotice = el("div", "muted sc-ev-links-sub", "연결하면 현장사진의 날짜·내용이 증빙 기준으로 덮어써집니다.");
+    card.appendChild(subNotice);
+    var countNotice = el("div", "sc-ev-links-count muted", "");
+    countNotice.style.marginBottom = "8px";
+    card.appendChild(countNotice);
 
     var listBox = el("div", "sc-ev-links-list");
+    function updateLinkCountNotice() {
+      var cnt = listBox.querySelectorAll('input[type="checkbox"]:checked').length;
+      countNotice.textContent = cnt > 0
+        ? ("선택된 " + cnt + "장의 현장사진 날짜·내용이 증빙 기준으로 덮어써집니다.")
+        : "선택된 현장사진이 없습니다 (저장 시 기존 연결이 해제됩니다).";
+    }
+    var pendingThumbLoads = [];
     if (sitePhotos.length === 0) {
       listBox.appendChild(el("div", "muted", "이 월에 등록된 현장사진이 없습니다."));
     } else {
@@ -627,17 +746,60 @@
         chk.type = "checkbox";
         chk.value = String(sp.id);
         chk.checked = Number(sp.ev_photo_id) === Number(evPhoto.id);
+        chk.addEventListener("change", updateLinkCountNotice);
         row.appendChild(chk);
-        var thumb = el("img", "sc-ev-link-thumb");
+
+        var infoTxt = (sp.location || "위치 미입력") + " · " + (sp.taken_date || "일자 미입력") + (sp.content ? " · " + sp.content : "");
+        var thumbBox = el("span", "sc-ev-link-thumb-box");
+        thumbBox.title = "클릭하여 크게 보기";
+        thumbBox.style.position = "relative";
+        thumbBox.style.display = "inline-flex";
+        thumbBox.style.alignItems = "center";
+        thumbBox.style.justifyContent = "center";
+        thumbBox.style.minWidth = "48px";
+        thumbBox.style.minHeight = "36px";
+        thumbBox.style.cursor = "zoom-in";
+
+        var loadingSpan = el("span", "sc-thumb-loading muted", "불러오는 중");
+        loadingSpan.style.fontSize = "11px";
+        thumbBox.appendChild(loadingSpan);
+
+        var thumb = el("img", "sc-ev-link-thumb hidden");
         thumb.alt = "현장 " + (idx + 1);
-        enqueueThumbLoad(sp.id, sp.rotation || 0, thumb);
-        row.appendChild(thumb);
-        var txt = (sp.location || "위치 미입력") + " · " + (sp.taken_date || "") + (sp.content ? " · " + sp.content : "");
-        row.appendChild(el("span", "sc-ev-link-txt", txt));
+        thumbBox.appendChild(thumb);
+        thumbBox.addEventListener("click", function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          openPreviewLightbox(sp, {
+            overlay: true,
+            title: "현장사진 미리보기 (" + (idx + 1) + ")",
+            metaText: infoTxt
+          });
+        });
+        row.appendChild(thumbBox);
+        pendingThumbLoads.push({ pid: sp.id, rotation: sp.rotation || 0, img: thumb });
+
+        row.appendChild(el("span", "sc-ev-link-txt", infoTxt));
+
+        var zoomBtn = el("button", "btn-secondary sc-btn sc-btn-xs sc-ev-link-zoom", "크게 보기");
+        zoomBtn.type = "button";
+        zoomBtn.style.marginLeft = "auto";
+        zoomBtn.addEventListener("click", function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          openPreviewLightbox(sp, {
+            overlay: true,
+            title: "현장사진 미리보기 (" + (idx + 1) + ")",
+            metaText: infoTxt
+          });
+        });
+        row.appendChild(zoomBtn);
+
         listBox.appendChild(row);
       });
     }
     card.appendChild(listBox);
+    updateLinkCountNotice();
 
     var footer = el("div", "sc-modal-actions");
     var cancelBtn = el("button", "btn-secondary sc-btn", "취소");
@@ -666,6 +828,10 @@
     card.appendChild(footer);
     backdrop.appendChild(card);
     getModalParent().appendChild(backdrop);
+
+    pendingThumbLoads.forEach(function (item) {
+      enqueueThumbLoad(item.pid, item.rotation, item.img);
+    });
   }
 
   function buildEvidenceCard(photo, idx, total) {
@@ -681,6 +847,22 @@
     card.setAttribute("data-photo-id", String(photo.id));
 
     var thumbCol = el("div", "sc-ev-thumb-col");
+    var chkRow = el("label", "sc-check-inline sc-ev-card-chk-row");
+    chkRow.style.marginBottom = "4px";
+    var cardChk = document.createElement("input");
+    cardChk.type = "checkbox";
+    cardChk.className = "sc-ev-card-chk";
+    cardChk.value = String(photo.id);
+    cardChk.checked = Boolean(selectedPhotoIds[photo.id]);
+    cardChk.addEventListener("change", function () {
+      if (cardChk.checked) selectedPhotoIds[photo.id] = true;
+      else delete selectedPhotoIds[photo.id];
+      renderBulkToolbar();
+    });
+    chkRow.appendChild(cardChk);
+    chkRow.appendChild(el("span", "muted", "선택"));
+    thumbCol.appendChild(chkRow);
+
     var thumbBox = el("div", "sc-photo-thumb-box sc-ev-thumb-clickable");
     thumbBox.tabIndex = 0;
     thumbBox.setAttribute("role", "button");
@@ -720,8 +902,11 @@
       var mid = ctx && ctx.getMonthId ? ctx.getMonthId() : null;
       photo.taken_date = dateIn.value;
       scheduleSave("ev:" + photo.id + ":taken_date", async function () {
-        await ctx.scApi("PUT", "/api/photos/" + photo.id, { taken_date: dateIn.value });
+        var upd = await ctx.scApi("PUT", "/api/photos/" + photo.id, { taken_date: dateIn.value });
         if (ctx.getMonthId && ctx.getMonthId() === mid && ctx.setSaveStatus) ctx.setSaveStatus("saved", "저장됨");
+        if (upd && Array.isArray(upd.synced_site_ids) && upd.synced_site_ids.length > 0) {
+          await refreshCurrentMonth(mid);
+        }
       });
     });
     dateIn.addEventListener("blur", function () { flushKey("ev:" + photo.id + ":taken_date"); });
@@ -766,8 +951,11 @@
       var mid = ctx && ctx.getMonthId ? ctx.getMonthId() : null;
       photo.content = contentIn.value;
       scheduleSave("ev:" + photo.id + ":content", async function () {
-        await ctx.scApi("PUT", "/api/photos/" + photo.id, { content: contentIn.value });
+        var upd = await ctx.scApi("PUT", "/api/photos/" + photo.id, { content: contentIn.value });
         if (ctx.getMonthId && ctx.getMonthId() === mid && ctx.setSaveStatus) ctx.setSaveStatus("saved", "저장됨");
+        if (upd && Array.isArray(upd.synced_site_ids) && upd.synced_site_ids.length > 0) {
+          await refreshCurrentMonth(mid);
+        }
       });
     });
     contentIn.addEventListener("blur", function () { flushKey("ev:" + photo.id + ":content"); });
@@ -1149,11 +1337,135 @@
     return card;
   }
 
+  function formatBoardOptionLabel(board, count) {
+    var cnt = Number(count || 0);
+    if (!board) {
+      return "기본 대지 (" + cnt + "장)";
+    }
+    var perPage = Number(board.per_page) === 2 ? "2장/쪽" : "1장/쪽";
+    var fit = board.fit_mode === "cover" ? "채우기" : "맞춤";
+    return (board.name || "증빙보드") + " (" + cnt + "장 · " + perPage + " · " + fit + ")";
+  }
+
+  function buildMoveTargetBoards(monthData, currentBoardId) {
+    var m = monthData || {};
+    var boards = Array.isArray(m.evidence_boards) ? m.evidence_boards : [];
+    var allPhotos = Array.isArray(m.photos) ? m.photos : [];
+    var evPhotos = allPhotos.filter(function (p) { return p && p.kind === "evidence"; });
+    var validBoardIds = {};
+    boards.forEach(function (b) { validBoardIds[b.id] = true; });
+
+    var targets = [];
+    if (currentBoardId !== null && currentBoardId !== undefined) {
+      var basicCount = evPhotos.filter(function (p) {
+        return p.board_id === null || p.board_id === undefined || !validBoardIds[p.board_id];
+      }).length;
+      targets.push({ id: null, label: formatBoardOptionLabel(null, basicCount) });
+    }
+    boards.forEach(function (b) {
+      if (currentBoardId !== null && currentBoardId !== undefined && Number(b.id) === Number(currentBoardId)) {
+        return;
+      }
+      var bCount = evPhotos.filter(function (p) { return Number(p.board_id) === Number(b.id); }).length;
+      targets.push({ id: b.id, label: formatBoardOptionLabel(b, bCount) });
+    });
+    return targets;
+  }
+
+  function renderBulkToolbar() {
+    if (!bulkToolbarEl) return;
+    bulkToolbarEl.textContent = "";
+    var list = getFilteredEvidencePhotos();
+    if (list.length === 0) {
+      bulkToolbarEl.classList.add("hidden");
+      return;
+    }
+    bulkToolbarEl.classList.remove("hidden");
+
+    var visibleIds = {};
+    list.forEach(function (p) { visibleIds[p.id] = true; });
+    Object.keys(selectedPhotoIds).forEach(function (k) {
+      if (!visibleIds[k]) delete selectedPhotoIds[k];
+    });
+    var selectedList = list.filter(function (p) { return Boolean(selectedPhotoIds[p.id]); });
+    var selectedCount = selectedList.length;
+
+    var toggleAllBtn = el("button", "btn-secondary sc-btn sc-btn-xs", "전체 선택/해제");
+    toggleAllBtn.type = "button";
+    toggleAllBtn.id = "btn-sc-ev-select-all";
+    toggleAllBtn.addEventListener("click", function () {
+      var allSelected = list.length > 0 && selectedCount === list.length;
+      if (allSelected) {
+        selectedPhotoIds = {};
+      } else {
+        list.forEach(function (p) { selectedPhotoIds[p.id] = true; });
+      }
+      renderCards();
+    });
+    bulkToolbarEl.appendChild(toggleAllBtn);
+
+    var cntSpan = el("span", "sc-ev-selected-count muted", "선택 " + selectedCount + "장");
+    cntSpan.id = "sc-ev-selected-count";
+    bulkToolbarEl.appendChild(cntSpan);
+
+    var targets = buildMoveTargetBoards(currentMonthData, selectedBoardId);
+    var targetSel = el("select", "sc-select sc-ev-move-board-sel");
+    targetSel.id = "sc-ev-move-board-sel";
+    if (targets.length === 0) {
+      var noOpt = el("option", "", "이동할 대지 없음");
+      noOpt.value = "";
+      targetSel.appendChild(noOpt);
+      targetSel.disabled = true;
+    } else {
+      targets.forEach(function (t) {
+        var opt = el("option", "", t.label);
+        opt.value = t.id === null ? "" : String(t.id);
+        targetSel.appendChild(opt);
+      });
+    }
+    bulkToolbarEl.appendChild(targetSel);
+
+    var moveBtn = el("button", "btn-primary sc-btn sc-btn-xs", "선택 이동");
+    moveBtn.type = "button";
+    moveBtn.id = "btn-sc-ev-move-apply";
+    moveBtn.disabled = selectedCount === 0 || targets.length === 0;
+    moveBtn.addEventListener("click", async function () {
+      var mid = ctx && ctx.getMonthId ? ctx.getMonthId() : null;
+      if (!mid || !ctx || !ctx.scApi || selectedCount === 0 || targets.length === 0) return;
+      var targetBoardId = targetSel.value === "" ? null : Number(targetSel.value);
+      moveBtn.disabled = true;
+      toggleAllBtn.disabled = true;
+      targetSel.disabled = true;
+      var moved = 0;
+      var failed = 0;
+      for (var i = 0; i < selectedList.length; i++) {
+        if (statusEl) statusEl.textContent = "이동 중 (" + (i + 1) + "/" + selectedList.length + ")";
+        try {
+          await ctx.scApi("PUT", "/api/photos/" + selectedList[i].id, { board_id: targetBoardId });
+          moved++;
+        } catch (_) {
+          failed++;
+        }
+      }
+      selectedPhotoIds = {};
+      if (ctx.getMonthId && ctx.getMonthId() === mid) {
+        if (statusEl) {
+          statusEl.textContent = failed > 0
+            ? (moved + "장 이동, " + failed + "장 실패")
+            : (moved + "장 이동 완료");
+        }
+        await refreshCurrentMonth(mid);
+      }
+    });
+    bulkToolbarEl.appendChild(moveBtn);
+  }
+
   function renderCards() {
     if (!listEl) return;
     listEl.textContent = "";
     var list = getFilteredEvidencePhotos();
     if (countEl) countEl.textContent = list.length + "장";
+    renderBulkToolbar();
     if (list.length === 0) {
       listEl.appendChild(el("div", "sc-photo-empty", "이 대지에 등록된 증빙사진이 없습니다. 파일 선택, 드래그&드롭 또는 Ctrl+V로 추가하세요."));
       return;
@@ -1170,14 +1482,14 @@
 
     var head = el("div", "sc-photo-head");
     var titleWrap = el("div", "sc-topbar-group");
-    titleWrap.appendChild(el("h3", "sc-panel-title", "증빙자료 (이미지 전용)"));
+    titleWrap.appendChild(el("h3", "sc-panel-title", "증빙자료 (이미지·PDF)"));
     countEl = el("span", "sc-photo-count", "0장");
     titleWrap.appendChild(countEl);
 
     var ctrlWrap = el("div", "sc-topbar-group");
     fileInput = el("input", "hidden");
     fileInput.type = "file";
-    fileInput.accept = "image/*";
+    fileInput.accept = "image/*,.pdf";
     fileInput.multiple = true;
     fileInput.id = "sc-ev-file-input";
     fileInput.addEventListener("change", function () {
@@ -1203,7 +1515,7 @@
     statusEl.id = "sc-ev-status";
 
     var dropZone = el("div", "sc-photo-dropzone");
-    dropZone.textContent = "여기에 증빙 이미지를 끌어다 놓거나 Ctrl+V 로 붙여넣으세요 (이미지 전용 / 최대 20MB)";
+    dropZone.textContent = "여기에 증빙 이미지 또는 PDF를 끌어다 놓거나 Ctrl+V 로 붙여넣으세요 (이미지 또는 PDF(쪽마다 증빙 1장) / 이미지 20MB · PDF 50MB, 최대 20쪽)";
     dropZone.addEventListener("dragover", function (e) { e.preventDefault(); dropZone.classList.add("dragover"); });
     dropZone.addEventListener("dragleave", function () { dropZone.classList.remove("dragover"); });
     dropZone.addEventListener("drop", function (e) {
@@ -1211,6 +1523,14 @@
       dropZone.classList.remove("dragover");
       if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) handleFiles(e.dataTransfer.files);
     });
+
+    bulkToolbarEl = el("div", "sc-ev-bulk-toolbar hidden");
+    bulkToolbarEl.id = "sc-ev-bulk-toolbar";
+    bulkToolbarEl.style.display = "flex";
+    bulkToolbarEl.style.gap = "8px";
+    bulkToolbarEl.style.alignItems = "center";
+    bulkToolbarEl.style.flexWrap = "wrap";
+    bulkToolbarEl.style.marginBottom = "8px";
 
     listEl = el("div", "sc-photo-list");
     listEl.id = "sc-ev-list";
@@ -1220,6 +1540,7 @@
     container.appendChild(boardSettingsEl);
     container.appendChild(statusEl);
     container.appendChild(dropZone);
+    container.appendChild(bulkToolbarEl);
     container.appendChild(listEl);
 
     if (!pasteBound && typeof document !== "undefined") {
@@ -1236,12 +1557,16 @@
         var pastedFiles = [];
         for (var i = 0; i < e.clipboardData.items.length; i++) {
           var item = e.clipboardData.items[i];
-          if (item.kind === "file" && item.type && item.type.indexOf("image/") === 0) {
+          if (item.kind === "file") {
             var f = item.getAsFile();
-            if (f) {
+            var isImg = item.type && item.type.indexOf("image/") === 0;
+            var isPdf = (item.type === "application/pdf") || (f && /\.pdf$/i.test(f.name || ""));
+            if (isImg && f) {
               var ext = item.type.split("/")[1] === "jpeg" ? "jpg" : (item.type.split("/")[1] || "png");
-              var named = new File([f], "pasted_" + Date.now() + "_" + i + "." + ext, { type: item.type });
-              pastedFiles.push(named);
+              pastedFiles.push(new File([f], "pasted_" + Date.now() + "_" + i + "." + ext, { type: item.type }));
+            } else if (isPdf && f) {
+              var pdfName = (f.name && /\.pdf$/i.test(f.name)) ? f.name : ("pasted_" + Date.now() + "_" + i + ".pdf");
+              pastedFiles.push(new File([f], pdfName, { type: "application/pdf" }));
             }
           }
         }
@@ -1260,6 +1585,7 @@
     var nextMid = monthData && monthData.id ? monthData.id : null;
     if (nextMid !== lastRenderedMonthId) {
       cancelAll();
+      selectedPhotoIds = {};
       lastRenderedMonthId = nextMid;
       selectedBoardId = null;
       if (statusEl) statusEl.textContent = "";
@@ -1278,6 +1604,9 @@
     flush: flush,
     cancelAll: cancelAll,
     setTabActive: setTabActive,
+    buildPdfPageSafeFileName: buildPdfPageSafeFileName,
+    formatBoardOptionLabel: formatBoardOptionLabel,
+    buildMoveTargetBoards: buildMoveTargetBoards,
     validateEvidenceFile: validateEvidenceFile,
     parseAmountInput: parseAmountInput,
     formatAmountInput: formatAmountInput,

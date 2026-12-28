@@ -219,13 +219,69 @@ fn resize_to_max_side(img: DynamicImage, max_side: u32) -> DynamicImage {
     img.resize(nw, nh, FilterType::Lanczos3)
 }
 
+const MAX_STORED_PHOTO_SIDE: u32 = 2400;
+
+fn composite_on_white(img: DynamicImage) -> DynamicImage {
+    if !img.color().has_alpha() {
+        return img;
+    }
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut rgb = image::RgbImage::new(w, h);
+    for (x, y, px) in rgba.enumerate_pixels() {
+        let a = px[3] as f32 / 255.0;
+        let inv = 1.0 - a;
+        let r = (px[0] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8;
+        let g = (px[1] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8;
+        let b = (px[2] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8;
+        rgb.put_pixel(x, y, image::Rgb([r, g, b]));
+    }
+    DynamicImage::ImageRgb8(rgb)
+}
+
 fn encode_jpeg_q85(img: DynamicImage) -> Result<Vec<u8>, String> {
-    let rgb = img.into_rgb8();
+    let no_alpha = composite_on_white(img);
+    let rgb = no_alpha.into_rgb8();
     let mut out = Vec::new();
     let mut enc = JpegEncoder::new_with_quality(&mut out, 85);
     enc.encode_image(&rgb)
         .map_err(|e| api_err(500, format!("JPEG 인코딩 실패: {}", e)))?;
     Ok(out)
+}
+
+fn thumb_rel_path(photo_rel: &str) -> Option<String> {
+    let norm = photo_rel.trim().replace('\\', "/");
+    let rest = norm.strip_prefix("photos/")?;
+    let p = Path::new(rest);
+    let stem = p.file_stem()?.to_str()?;
+    let parent = p.parent().and_then(|x| x.to_str()).unwrap_or("");
+    if parent.is_empty() {
+        Some(format!("thumbs/{}.jpg", stem))
+    } else {
+        Some(format!("thumbs/{}/{}.jpg", parent, stem))
+    }
+}
+
+fn safe_thumb_cache_path(periodic_dir: &Path, thumb_rel: &str) -> Option<PathBuf> {
+    let norm = thumb_rel.trim().replace('\\', "/");
+    if !norm.starts_with("thumbs/") || norm.contains("..") {
+        return None;
+    }
+    Some(periodic_dir.join(&norm))
+}
+
+fn write_thumb_cache_from_image(periodic_dir: &Path, photo_rel: &str, oriented_img: &DynamicImage) {
+    let Some(t_rel) = thumb_rel_path(photo_rel) else { return; };
+    let Some(t_abs) = safe_thumb_cache_path(periodic_dir, &t_rel) else { return; };
+    if let Some(parent) = t_abs.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let thumb_img = resize_to_max_side(oriented_img.clone(), 400);
+    if let Ok(jpeg_bytes) = encode_jpeg_q85(thumb_img) {
+        let _ = std::fs::write(&t_abs, &jpeg_bytes);
+    }
 }
 
 fn format_last_modified_ms(ms: i64) -> Option<String> {
@@ -284,13 +340,36 @@ pub fn upload_photo(data_dir: &Path, month_id: i64, payload: Value) -> Result<Va
     }
 
     // 디코딩 가능 여부 및 해상도 상한 선검사 (실패 시 디스크에 파일 남기지 않음)
-    let _decoded = check_dimensions_and_decode(&bytes)?;
+    let decoded = check_dimensions_and_decode(&bytes)?;
     let exif_meta = extract_exif_meta(&bytes);
     let last_modified_ms = obj.get("last_modified_ms").and_then(|v| v.as_i64());
     let taken_date = exif_meta
         .date_str
         .or_else(|| last_modified_ms.and_then(format_last_modified_ms))
         .unwrap_or_default();
+
+    let (orig_w, orig_h) = decoded.dimensions();
+    let is_jpeg = ext == "jpg" || ext == "jpeg";
+    let needs_orient = exif_meta.orientation > 1;
+    let needs_resize = orig_w > MAX_STORED_PHOTO_SIDE || orig_h > MAX_STORED_PHOTO_SIDE;
+
+    let (final_bytes, final_ext, oriented_for_thumb): (Vec<u8>, String, DynamicImage) =
+        if is_jpeg && !needs_orient && !needs_resize {
+            (bytes, ext.clone(), decoded)
+        } else {
+            let oriented = apply_exif_orientation(decoded, exif_meta.orientation);
+            let resized = resize_to_max_side(oriented.clone(), MAX_STORED_PHOTO_SIDE);
+            match encode_jpeg_q85(resized) {
+                Ok(jpeg_bytes) => {
+                    if !needs_resize && !needs_orient && jpeg_bytes.len() >= bytes.len() {
+                        (bytes, ext.clone(), oriented)
+                    } else {
+                        (jpeg_bytes, "jpg".to_string(), oriented)
+                    }
+                }
+                Err(_) => (bytes, ext.clone(), oriented),
+            }
+        };
 
     let mut conn = open_ready_db(data_dir)?;
 
@@ -351,12 +430,13 @@ pub fn upload_photo(data_dir: &Path, month_id: i64, payload: Value) -> Result<Va
     std::fs::create_dir_all(&save_dir)
         .map_err(|e| api_err(500, format!("사진 폴더 생성 실패: {}", e)))?;
 
-    let new_filename = format!("{}.{}", next_unique_hex(), ext);
+    let new_filename = format!("{}.{}", next_unique_hex(), final_ext);
     let abs_path = save_dir.join(&new_filename);
     let rel_path = format!("photos/{}/{}/{}", site_id, ym, new_filename);
 
-    std::fs::write(&abs_path, &bytes)
+    std::fs::write(&abs_path, &final_bytes)
         .map_err(|e| api_err(500, format!("사진 파일 저장 실패: {}", e)))?;
+    write_thumb_cache_from_image(&periodic_dir, &rel_path, &oriented_for_thumb);
 
     let stamp_val: i64 = if kind == "site" { 1 } else { 0 };
 
@@ -403,12 +483,13 @@ pub fn update_photo(data_dir: &Path, pid: i64, payload: Value) -> Result<Value, 
         .as_object()
         .ok_or_else(|| api_err(400, "요청 본문은 JSON 객체여야 합니다."))?;
 
-    let conn = open_ready_db(data_dir)?;
+    let mut conn = open_ready_db(data_dir)?;
     let existing = fetch_photo_by_id(&conn, pid)?
         .ok_or_else(|| api_err(404, "사진을 찾을 수 없습니다."))?;
 
     let month_id = existing["month_id"].as_i64().unwrap_or(0);
     let kind = existing["kind"].as_str().unwrap_or("");
+    let mut assigned_ev_id: Option<i64> = None;
 
     let mut sets: Vec<String> = Vec::new();
     let mut vals: Vec<SqlValue> = Vec::new();
@@ -550,18 +631,123 @@ pub fn update_photo(data_dir: &Path, pid: i64, payload: Value) -> Result<Value, 
                 }
             }
             vals.push(SqlValue::Integer(ev_id));
+            assigned_ev_id = Some(ev_id);
         }
     }
+
+    let tx = conn
+        .transaction()
+        .map_err(|e| api_err(500, format!("트랜잭션 시작 실패: {}", e)))?;
 
     if !sets.is_empty() {
         let sql = format!("UPDATE photos SET {} WHERE id = ?{}", sets.join(", "), vals.len() + 1);
         vals.push(SqlValue::Integer(pid));
-        conn.execute(&sql, rusqlite::params_from_iter(vals))
+        tx.execute(&sql, rusqlite::params_from_iter(vals))
             .map_err(|e| api_err(500, format!("사진 수정 실패: {}", e)))?;
     }
 
-    fetch_photo_by_id(&conn, pid)?
-        .ok_or_else(|| api_err(404, "사진을 찾을 수 없습니다."))
+    let synced_site_ids = if kind == "evidence"
+        && (obj.contains_key("taken_date") || obj.contains_key("content"))
+    {
+        sync_site_photos_from_evidence_tx(&tx, pid, None)?
+    } else if kind == "site" {
+        if let Some(ev_id) = assigned_ev_id {
+            sync_site_photos_from_evidence_tx(&tx, ev_id, Some(&[pid]))?
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    tx.commit()
+        .map_err(|e| api_err(500, format!("트랜잭션 커밋 실패: {}", e)))?;
+
+    let mut out = fetch_photo_by_id(&conn, pid)?
+        .ok_or_else(|| api_err(404, "사진을 찾을 수 없습니다."))?;
+    if let Some(obj_mut) = out.as_object_mut() {
+        obj_mut.insert("synced_site_ids".to_string(), json!(synced_site_ids));
+    }
+    Ok(out)
+}
+
+/// 증빙 사진(ev_id)의 taken_date·content를 연결된 현장사진에 덮어쓴다.
+/// 증빙 값이 빈 문자열이면 해당 필드는 덮어쓰지 않는다.
+fn sync_site_photos_from_evidence_tx(
+    tx: &rusqlite::Transaction<'_>,
+    ev_id: i64,
+    target_site_ids: Option<&[i64]>,
+) -> Result<Vec<i64>, String> {
+    let ev_row: Option<(String, String)> = tx
+        .query_row(
+            "SELECT COALESCE(taken_date, ''), COALESCE(content, '') FROM photos WHERE id = ?1",
+            params![ev_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| api_err(500, format!("증빙 정보 조회 실패: {}", e)))?;
+    let (ev_date_raw, ev_content_raw) = match ev_row {
+        Some(r) => r,
+        None => return Ok(Vec::new()),
+    };
+    let ev_date = ev_date_raw.trim().to_string();
+    let ev_content = ev_content_raw.trim().to_string();
+    if ev_date.is_empty() && ev_content.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let targets: Vec<i64> = match target_site_ids {
+        Some(ids) => ids.to_vec(),
+        None => {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM photos WHERE ev_photo_id = ?1 AND kind = 'site' ORDER BY sort_order ASC, id ASC",
+                )
+                .map_err(|e| api_err(500, format!("연결 현장사진 조회 실패: {}", e)))?;
+            let rows = stmt
+                .query_map(params![ev_id], |r| r.get(0))
+                .map_err(|e| api_err(500, format!("연결 현장사진 읽기 실패: {}", e)))?
+                .collect::<Result<Vec<i64>, _>>()
+                .map_err(|e| api_err(500, e.to_string()))?;
+            rows
+        }
+    };
+
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut synced = Vec::with_capacity(targets.len());
+    for sid in targets {
+        match (!ev_date.is_empty(), !ev_content.is_empty()) {
+            (true, true) => {
+                tx.execute(
+                    "UPDATE photos SET taken_date = ?1, content = ?2 WHERE id = ?3 AND ev_photo_id = ?4",
+                    params![ev_date, ev_content, sid, ev_id],
+                )
+                .map_err(|e| api_err(500, format!("현장사진 날짜·내용 동기화 실패: {}", e)))?;
+                synced.push(sid);
+            }
+            (true, false) => {
+                tx.execute(
+                    "UPDATE photos SET taken_date = ?1 WHERE id = ?2 AND ev_photo_id = ?3",
+                    params![ev_date, sid, ev_id],
+                )
+                .map_err(|e| api_err(500, format!("현장사진 날짜 동기화 실패: {}", e)))?;
+                synced.push(sid);
+            }
+            (false, true) => {
+                tx.execute(
+                    "UPDATE photos SET content = ?1 WHERE id = ?2 AND ev_photo_id = ?3",
+                    params![ev_content, sid, ev_id],
+                )
+                .map_err(|e| api_err(500, format!("현장사진 내용 동기화 실패: {}", e)))?;
+                synced.push(sid);
+            }
+            (false, false) => {}
+        }
+    }
+    Ok(synced)
 }
 
 pub fn delete_photo(data_dir: &Path, pid: i64) -> Result<Value, String> {
@@ -601,7 +787,11 @@ pub fn delete_photo(data_dir: &Path, pid: i64) -> Result<Value, String> {
     tx.commit()
         .map_err(|e| api_err(500, format!("트랜잭션 커밋 실패: {}", e)))?;
 
-    unlink_safe_photos(&super::periodic_dir(data_dir), &[rel_path]);
+    let p_dir = super::periodic_dir(data_dir);
+    if let Some(t_abs) = thumb_rel_path(&rel_path).and_then(|t| safe_thumb_cache_path(&p_dir, &t)) {
+        let _ = std::fs::remove_file(&t_abs);
+    }
+    unlink_safe_photos(&p_dir, &[rel_path]);
     Ok(json!({ "ok": true, "deleted_items": deleted_items }))
 }
 
@@ -688,21 +878,15 @@ pub fn set_site_links(data_dir: &Path, ev_id: i64, payload: Value) -> Result<Val
     }
 
     for &sid in &site_ids {
-        let (_, _, cur_content, prev_ev) = &found[&sid];
-        if *prev_ev != Some(ev_id) && cur_content.trim().is_empty() && !ev_content_trimmed.is_empty() {
-            tx.execute(
-                "UPDATE photos SET ev_photo_id = ?1, content = ?2 WHERE id = ?3",
-                params![ev_id, ev_content_trimmed, sid],
-            )
-            .map_err(|e| api_err(500, format!("사진 연결/내용 복사 실패: {}", e)))?;
-        } else {
-            tx.execute(
-                "UPDATE photos SET ev_photo_id = ?1 WHERE id = ?2",
-                params![ev_id, sid],
-            )
-            .map_err(|e| api_err(500, format!("사진 연결 실패: {}", e)))?;
-        }
+        tx.execute(
+            "UPDATE photos SET ev_photo_id = ?1 WHERE id = ?2",
+            params![ev_id, sid],
+        )
+        .map_err(|e| api_err(500, format!("사진 연결 실패: {}", e)))?;
     }
+
+    let _ = ev_content_trimmed;
+    let synced_site_ids = sync_site_photos_from_evidence_tx(&tx, ev_id, Some(&site_ids))?;
 
     tx.commit()
         .map_err(|e| api_err(500, format!("트랜잭션 커밋 실패: {}", e)))?;
@@ -716,7 +900,7 @@ pub fn set_site_links(data_dir: &Path, ev_id: i64, payload: Value) -> Result<Val
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| api_err(500, e.to_string()))?;
 
-    Ok(json!({ "ok": true, "linked": linked }))
+    Ok(json!({ "ok": true, "linked": linked, "synced_site_ids": synced_site_ids }))
 }
 
 pub fn reorder(data_dir: &Path, month_id: i64, payload: Value) -> Result<Value, String> {
@@ -787,6 +971,33 @@ pub fn photo_image(data_dir: &Path, pid: i64, mode: &str) -> Result<Value, Strin
     let rotation = ((rot_opt.unwrap_or(0) % 360) + 360) % 360;
 
     let periodic_dir = super::periodic_dir(data_dir);
+
+    if clean_mode == "thumb" {
+        if let Some(t_rel) = thumb_rel_path(&rel_path) {
+            if let Some(t_abs) = safe_thumb_cache_path(&periodic_dir, &t_rel) {
+                if t_abs.is_file() {
+                    if let Ok(t_bytes) = std::fs::read(&t_abs) {
+                        if rotation == 0 {
+                            return Ok(json!({
+                                "mime": "image/jpeg",
+                                "data": STANDARD.encode(&t_bytes),
+                            }));
+                        }
+                        if let Ok(t_img) = image::load_from_memory(&t_bytes) {
+                            let rot_img = apply_clockwise_rotation(t_img, rotation);
+                            if let Ok(rot_bytes) = encode_jpeg_q85(rot_img) {
+                                return Ok(json!({
+                                    "mime": "image/jpeg",
+                                    "data": STANDARD.encode(&rot_bytes),
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let abs_path = safe_photo_delete_path(&periodic_dir, &rel_path)
         .ok_or_else(|| api_err(404, "유효하지 않은 사진 경로입니다."))?;
     if !abs_path.is_file() {
@@ -810,6 +1021,11 @@ pub fn photo_image(data_dir: &Path, pid: i64, mode: &str) -> Result<Value, Strin
     let exif_meta = extract_exif_meta(&bytes);
     let mut img = check_dimensions_and_decode(&bytes)?;
     img = apply_exif_orientation(img, exif_meta.orientation);
+
+    if clean_mode == "thumb" {
+        write_thumb_cache_from_image(&periodic_dir, &rel_path, &img);
+    }
+
     img = apply_clockwise_rotation(img, rotation);
 
     match clean_mode {
@@ -822,6 +1038,172 @@ pub fn photo_image(data_dir: &Path, pid: i64, mode: &str) -> Result<Value, Strin
     Ok(json!({
         "mime": "image/jpeg",
         "data": STANDARD.encode(&jpeg_bytes),
+    }))
+}
+
+pub fn shrink_existing_photos_preview(data_dir: &Path) -> Result<Value, String> {
+    let conn = open_ready_db(data_dir)?;
+    let periodic_dir = super::periodic_dir(data_dir);
+    let mut stmt = conn
+        .prepare("SELECT id, file_path FROM photos ORDER BY id ASC")
+        .map_err(|e| api_err(500, format!("사진 목록 조회 실패: {}", e)))?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| api_err(500, format!("사진 목록 읽기 실패: {}", e)))?;
+
+    let mut total_count: usize = 0;
+    let mut total_bytes: u64 = 0;
+    let mut target_count: usize = 0;
+    let mut target_bytes: u64 = 0;
+
+    for row in rows {
+        let (_pid, rel) = row.map_err(|e| api_err(500, e.to_string()))?;
+        let Some(abs_path) = safe_photo_delete_path(&periodic_dir, &rel) else { continue; };
+        let Ok(meta) = std::fs::metadata(&abs_path) else { continue; };
+        if !meta.is_file() {
+            continue;
+        }
+        total_count += 1;
+        total_bytes += meta.len();
+        if let Ok((w, h)) = image::image_dimensions(&abs_path) {
+            if w > MAX_STORED_PHOTO_SIDE || h > MAX_STORED_PHOTO_SIDE {
+                target_count += 1;
+                target_bytes += meta.len();
+            }
+        }
+    }
+
+    let estimated_saved_bytes = ((target_bytes as f64) * 0.65).round() as u64;
+    Ok(json!({
+        "total_count": total_count,
+        "total_bytes": total_bytes,
+        "target_count": target_count,
+        "target_bytes": target_bytes,
+        "estimated_saved_bytes": estimated_saved_bytes,
+    }))
+}
+
+pub fn shrink_existing_photos_apply(data_dir: &Path) -> Result<Value, String> {
+    let conn = open_ready_db(data_dir)?;
+    let periodic_dir = super::periodic_dir(data_dir);
+    let mut stmt = conn
+        .prepare("SELECT id, file_path FROM photos ORDER BY id ASC")
+        .map_err(|e| api_err(500, format!("사진 목록 조회 실패: {}", e)))?;
+    let rows: Vec<(i64, String)> = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| api_err(500, format!("사진 목록 읽기 실패: {}", e)))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| api_err(500, e.to_string()))?;
+
+    let mut processed: usize = 0;
+    let mut shrunk: usize = 0;
+    let mut skipped: usize = 0;
+    let mut before_bytes: u64 = 0;
+    let mut after_bytes: u64 = 0;
+    let mut failures: Vec<Value> = Vec::new();
+
+    for (pid, rel) in rows {
+        let Some(abs_path) = safe_photo_delete_path(&periodic_dir, &rel) else { continue; };
+        let Ok(meta) = std::fs::metadata(&abs_path) else { continue; };
+        if !meta.is_file() {
+            continue;
+        }
+        let orig_len = meta.len();
+        let Ok((w, h)) = image::image_dimensions(&abs_path) else {
+            skipped += 1;
+            continue;
+        };
+        if w <= MAX_STORED_PHOTO_SIDE && h <= MAX_STORED_PHOTO_SIDE {
+            skipped += 1;
+            continue;
+        }
+        processed += 1;
+        before_bytes += orig_len;
+
+        let res = (|| -> Result<u64, String> {
+            let raw_bytes = std::fs::read(&abs_path)
+                .map_err(|e| format!("파일 읽기 실패: {}", e))?;
+            let exif_meta = extract_exif_meta(&raw_bytes);
+            let decoded = check_dimensions_and_decode(&raw_bytes)?;
+            let oriented = apply_exif_orientation(decoded, exif_meta.orientation);
+            let resized = resize_to_max_side(oriented.clone(), MAX_STORED_PHOTO_SIDE);
+            let jpeg_bytes = encode_jpeg_q85(resized)?;
+            if jpeg_bytes.len() as u64 >= orig_len {
+                return Ok(orig_len);
+            }
+
+            let parent = abs_path
+                .parent()
+                .ok_or_else(|| "상위 폴더 없음".to_string())?;
+            let stem = abs_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| "파일명 오류".to_string())?;
+            let tmp_path = parent.join(format!(".{}_shrink_{}.tmp", stem, std::process::id()));
+            std::fs::write(&tmp_path, &jpeg_bytes)
+                .map_err(|e| format!("임시 파일 쓰기 실패: {}", e))?;
+
+            let new_abs_path = parent.join(format!("{}.jpg", stem));
+            if let Err(e) = std::fs::rename(&tmp_path, &new_abs_path) {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(format!("파일 교체 실패: {}", e));
+            }
+
+            let norm_rel = rel.trim().replace('\\', "/");
+            let new_rel = if let Some((dir_part, _)) = norm_rel.rsplit_once('/') {
+                format!("{}/{}.jpg", dir_part, stem)
+            } else {
+                format!("{}.jpg", stem)
+            };
+
+            if new_rel != norm_rel {
+                conn.execute(
+                    "UPDATE photos SET file_path = ?1 WHERE id = ?2",
+                    params![&new_rel, pid],
+                )
+                .map_err(|e| format!("DB 경로 갱신 실패: {}", e))?;
+                if abs_path != new_abs_path {
+                    let _ = std::fs::remove_file(&abs_path);
+                }
+            }
+
+            if let Some(old_t) = thumb_rel_path(&norm_rel) {
+                if let Some(old_t_abs) = safe_thumb_cache_path(&periodic_dir, &old_t) {
+                    let _ = std::fs::remove_file(&old_t_abs);
+                }
+            }
+            write_thumb_cache_from_image(&periodic_dir, &new_rel, &oriented);
+            Ok(jpeg_bytes.len() as u64)
+        })();
+
+        match res {
+            Ok(new_len) => {
+                after_bytes += new_len;
+                if new_len < orig_len {
+                    shrunk += 1;
+                } else {
+                    skipped += 1;
+                }
+            }
+            Err(err) => {
+                after_bytes += orig_len;
+                failures.push(json!({
+                    "id": pid,
+                    "file_path": rel,
+                    "error": err,
+                }));
+            }
+        }
+    }
+
+    Ok(json!({
+        "processed": processed,
+        "shrunk": shrunk,
+        "skipped": skipped,
+        "before_bytes": before_bytes,
+        "after_bytes": after_bytes,
+        "saved_bytes": before_bytes.saturating_sub(after_bytes),
+        "failures": failures,
     }))
 }
 
@@ -1258,7 +1640,7 @@ mod tests {
         let p_s1 = photos.iter().find(|p| p["id"] == s1_id).unwrap();
         let p_s2 = photos.iter().find(|p| p["id"] == s2_id).unwrap();
         assert_eq!(p_s1["content"], "안전모 구입");
-        assert_eq!(p_s2["content"], "기존 내용");
+        assert_eq!(p_s2["content"], "안전모 구입");
 
         // reorder 스코프: 다른 월 id 로 호출해도 s1/s2 순서 불변
         reorder(tmp.path(), m2_id, json!({ "kind": "site", "ids": [s2_id, s1_id] })).unwrap();
@@ -1519,5 +1901,310 @@ mod tests {
         let del_site = delete_photo(tmp.path(), site_p).unwrap();
         assert_eq!(del_site["deleted_items"], 0);
         assert_eq!(get_month(tmp.path(), month_id).unwrap()["items"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn ev_link_sync_overwrites_propagates_skips_empty_and_validates_month() {
+        let tmp = tempdir().unwrap();
+        let s = create_site(tmp.path(), json!({ "name": "연결현장", "safety_budget": 1_000_000 })).unwrap();
+        let site_id = s["id"].as_i64().unwrap();
+        let m1 = create_month(tmp.path(), site_id, json!({ "ym": "2026-04" })).unwrap();
+        let m1_id = m1["id"].as_i64().unwrap();
+        let m2 = create_month(tmp.path(), site_id, json!({ "ym": "2026-05" })).unwrap();
+        let m2_id = m2["id"].as_i64().unwrap();
+
+        let png_b64 = format!("data:image/png;base64,{}", STANDARD.encode(make_synthetic_png(40, 30)));
+        let ev1 = upload_photo(
+            tmp.path(),
+            m1_id,
+            json!({
+                "kind": "evidence",
+                "file_name": "ev1.png",
+                "data": png_b64
+            }),
+        )
+        .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        update_photo(
+            tmp.path(),
+            ev1,
+            json!({ "taken_date": "2026.04.05", "content": "안전모 10개 구입" }),
+        )
+        .unwrap();
+        let ev_empty = upload_photo(
+            tmp.path(),
+            m1_id,
+            json!({
+                "kind": "evidence",
+                "file_name": "ev_empty.png",
+                "data": png_b64
+            }),
+        )
+        .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        let site1 = upload_photo(
+            tmp.path(),
+            m1_id,
+            json!({
+                "kind": "site",
+                "file_name": "s1.png",
+                "data": png_b64
+            }),
+        )
+        .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        update_photo(
+            tmp.path(),
+            site1,
+            json!({ "taken_date": "2026.04.01", "content": "기존 현장 내용" }),
+        )
+        .unwrap();
+        let site2 = upload_photo(
+            tmp.path(),
+            m1_id,
+            json!({
+                "kind": "site",
+                "file_name": "s2.png",
+                "data": png_b64
+            }),
+        )
+        .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        update_photo(
+            tmp.path(),
+            site2,
+            json!({ "taken_date": "2026.04.02", "content": "기존 현장 내용2" }),
+        )
+        .unwrap();
+        let other_month_ev = upload_photo(
+            tmp.path(),
+            m2_id,
+            json!({
+                "kind": "evidence",
+                "file_name": "ev_m2.png",
+                "data": png_b64
+            }),
+        )
+        .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+
+        // 1. 현장사진 PUT으로 ev_photo_id 지정 시 기존 날짜·내용을 증빙 값으로 덮어씀
+        let u1 = update_photo(tmp.path(), site1, json!({ "ev_photo_id": ev1 })).unwrap();
+        assert_eq!(u1["taken_date"], "2026.04.05");
+        assert_eq!(u1["content"], "안전모 10개 구입");
+        assert_eq!(u1["synced_site_ids"], json!([site1]));
+
+        // 2. set_site_links로 site1, site2 연결 시 site2 기존 값도 덮어씀
+        let lnk = set_site_links(tmp.path(), ev1, json!({ "site_ids": [site1, site2] })).unwrap();
+        assert_eq!(lnk["synced_site_ids"], json!([site1, site2]));
+
+        // 3. 증빙 날짜·내용 수정 시 연결된 site1, site2 모두 전파
+        let ev_upd = update_photo(
+            tmp.path(),
+            ev1,
+            json!({ "taken_date": "2026.04.10", "content": "안전모·안전화 일괄" }),
+        )
+        .unwrap();
+        assert_eq!(ev_upd["synced_site_ids"], json!([site1, site2]));
+        let m1_after = get_month(tmp.path(), m1_id).unwrap();
+        let s2_row = m1_after["photos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"].as_i64() == Some(site2))
+            .unwrap();
+        assert_eq!(s2_row["taken_date"], "2026.04.10");
+        assert_eq!(s2_row["content"], "안전모·안전화 일괄");
+
+        // 4. 빈 값 증빙에 연결해도 기존 날짜·내용은 공백으로 지워지지 않음
+        let u_empty = update_photo(tmp.path(), site1, json!({ "ev_photo_id": ev_empty })).unwrap();
+        assert_eq!(u_empty["taken_date"], "2026.04.10");
+        assert_eq!(u_empty["content"], "안전모·안전화 일괄");
+        assert_eq!(u_empty["synced_site_ids"], json!([]));
+
+        // 5. 연결 해제 시 마지막 동기화 값 유지
+        let u_unlink = update_photo(tmp.path(), site1, json!({ "ev_photo_id": Value::Null })).unwrap();
+        assert_eq!(u_unlink["ev_photo_id"], Value::Null);
+        assert_eq!(u_unlink["taken_date"], "2026.04.10");
+        assert_eq!(u_unlink["content"], "안전모·안전화 일괄");
+
+        // 6. 다른 월 증빙 연결 거부
+        let err = update_photo(tmp.path(), site1, json!({ "ev_photo_id": other_month_ev })).unwrap_err();
+        assert!(err.contains("400"));
+    }
+
+    #[test]
+    fn upload_shrinks_large_jpeg_preserves_small_handles_alpha_png_and_caches_thumbs() {
+        let tmp = tempdir().unwrap();
+        let site = create_site(tmp.path(), json!({ "name": "축소현장", "safety_budget": 1_000_000 })).unwrap();
+        let site_id = site["id"].as_i64().unwrap();
+        let month = create_month(tmp.path(), site_id, json!({ "ym": "2026-04" })).unwrap();
+        let month_id = month["id"].as_i64().unwrap();
+
+        // 1. 대용량 합성 JPEG (3000x2000 + EXIF 날짜) -> 2400px 이하, 크기 감소, EXIF 날짜 보존
+        let large_jpeg = make_jpeg_with_exif(3000, 2000, "2026:04:11 10:00:00", 1);
+        let large_orig_len = large_jpeg.len();
+        let up_large = upload_photo(
+            tmp.path(),
+            month_id,
+            json!({
+                "kind": "site",
+                "file_name": "large.jpg",
+                "data": STANDARD.encode(&large_jpeg),
+            }),
+        )
+        .unwrap();
+        assert_eq!(up_large["taken_date"], "2026.04.11");
+        let large_id = up_large["id"].as_i64().unwrap();
+        let large_rel = up_large["file_path"].as_str().unwrap().to_string();
+        let periodic_dir = crate::periodic::periodic_dir(tmp.path());
+        let large_abs = periodic_dir.join(&large_rel);
+        let (lw, lh) = image::image_dimensions(&large_abs).unwrap();
+        assert_eq!(lw.max(lh), 2400);
+        assert!(std::fs::metadata(&large_abs).unwrap().len() <= large_orig_len as u64);
+
+        // 썸네일 캐시 생성 및 원본 없이도 캐시 서빙 확인 + 고아 정리 제외 확인
+        let t_rel = thumb_rel_path(&large_rel).unwrap();
+        let t_abs = periodic_dir.join(&t_rel);
+        assert!(t_abs.is_file(), "thumb cache should be created on upload");
+        let orphan_res = scan_orphan_photos_with_min_age(tmp.path(), Duration::from_secs(0)).unwrap();
+        assert_eq!(orphan_res["count"], 0, "orphan scan must not touch thumbs/");
+
+        // 2. 작은 JPEG (120x90) -> 원본 바이트 그대로 유지
+        let small_jpeg = make_synthetic_jpeg(120, 90);
+        let up_small = upload_photo(
+            tmp.path(),
+            month_id,
+            json!({
+                "kind": "site",
+                "file_name": "small.jpg",
+                "data": STANDARD.encode(&small_jpeg),
+            }),
+        )
+        .unwrap();
+        let small_abs = periodic_dir.join(up_small["file_path"].as_str().unwrap());
+        assert_eq!(std::fs::read(&small_abs).unwrap(), small_jpeg);
+
+        // 3. 투명 알파 PNG (3000x1500 RGBA) -> 흰 배경 합성 후 2400px .jpg 변환
+        let mut rgba = RgbaImage::new(3000, 1500);
+        for p in rgba.pixels_mut() {
+            *p = Rgba([0, 0, 0, 0]);
+        }
+        let mut png_bytes = Vec::new();
+        DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .unwrap();
+        let up_png = upload_photo(
+            tmp.path(),
+            month_id,
+            json!({
+                "kind": "evidence",
+                "file_name": "alpha.png",
+                "data": STANDARD.encode(&png_bytes),
+            }),
+        )
+        .unwrap();
+        let png_rel = up_png["file_path"].as_str().unwrap();
+        assert!(png_rel.ends_with(".jpg"));
+        let png_abs = periodic_dir.join(png_rel);
+        let decoded_png_jpg = image::open(&png_abs).unwrap().to_rgb8();
+        assert_eq!(decoded_png_jpg.dimensions(), (2400, 1200));
+        assert_eq!(decoded_png_jpg.get_pixel(10, 10), &image::Rgb([255, 255, 255]));
+
+        // 4. 사진 삭제 시 썸네일 캐시도 함께 삭제
+        delete_photo(tmp.path(), large_id).unwrap();
+        assert!(!t_abs.exists(), "thumb cache must be deleted with photo");
+    }
+
+    #[test]
+    fn bulk_shrink_existing_photos_only_targets_over_2400_and_updates_db() {
+        let tmp = tempdir().unwrap();
+        let site = create_site(tmp.path(), json!({ "name": "일괄축소", "safety_budget": 1_000_000 })).unwrap();
+        let site_id = site["id"].as_i64().unwrap();
+        let month = create_month(tmp.path(), site_id, json!({ "ym": "2026-04" })).unwrap();
+        let month_id = month["id"].as_i64().unwrap();
+
+        // 기존 작은 사진 1장
+        let small_png = make_synthetic_png(400, 300);
+        let up_small = upload_photo(
+            tmp.path(),
+            month_id,
+            json!({ "kind": "site", "file_name": "s.png", "data": STANDARD.encode(&small_png) }),
+        )
+        .unwrap();
+        let small_id = up_small["id"].as_i64().unwrap();
+
+        // DB에 과거 방식 대용량 PNG(2800x1600 노이즈 패턴)를 직접 배치해 기존 사진 시뮬레이션
+        let periodic_dir = crate::periodic::periodic_dir(tmp.path());
+        let legacy_rel = format!("photos/{}/2026-04/legacy_big.png", site_id);
+        let legacy_abs = periodic_dir.join(&legacy_rel);
+        let mut noisy = image::RgbImage::new(2800, 1600);
+        for (x, y, px) in noisy.enumerate_pixels_mut() {
+            let r = ((x * 37 + y * 13) % 256) as u8;
+            let g = ((x * 17 + y * 53) % 256) as u8;
+            let b = ((x * 71 + y * 29) % 256) as u8;
+            *px = image::Rgb([r, g, b]);
+        }
+        let mut legacy_png = Vec::new();
+        DynamicImage::ImageRgb8(noisy)
+            .write_to(&mut std::io::Cursor::new(&mut legacy_png), ImageFormat::Png)
+            .unwrap();
+        std::fs::write(&legacy_abs, &legacy_png).unwrap();
+        let conn = open_ready_db(tmp.path()).unwrap();
+        conn.execute(
+            "INSERT INTO photos (month_id, kind, file_path, location, taken_date, shot_date, content, amount, item_id, rotation, stamp, sort_order)
+             VALUES (?1, 'site', ?2, '', '', '', '', NULL, NULL, 0, 1, 2)",
+            params![month_id, &legacy_rel],
+        )
+        .unwrap();
+        let legacy_id = conn.last_insert_rowid();
+        drop(conn);
+
+        let prev = shrink_existing_photos_preview(tmp.path()).unwrap();
+        assert_eq!(prev["total_count"], 2);
+        assert_eq!(prev["target_count"], 1);
+
+        let res = shrink_existing_photos_apply(tmp.path()).unwrap();
+        assert_eq!(res["processed"], 1);
+        assert_eq!(res["failures"].as_array().unwrap().len(), 0);
+
+        let conn2 = open_ready_db(tmp.path()).unwrap();
+        let new_rel: String = conn2
+            .query_row("SELECT file_path FROM photos WHERE id = ?1", params![legacy_id], |r| r.get(0))
+            .unwrap();
+        assert!(new_rel.ends_with("legacy_big.jpg"));
+        assert!(!legacy_abs.exists());
+        let new_abs = periodic_dir.join(&new_rel);
+        let (nw, nh) = image::image_dimensions(&new_abs).unwrap();
+        assert!(nw.max(nh) <= 2400 && nw.max(nh) >= 2398, "got {}x{}", nw, nh);
+
+        // 실측 비교용 (4000x3000 합성 사진은 아니지만 legacy_big 2800x1600 기준)
+        let t0 = std::time::Instant::now();
+        let _ = photo_image(tmp.path(), legacy_id, "thumb").unwrap();
+        let cached_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if let Some(t_rel) = thumb_rel_path(&new_rel) {
+            let _ = std::fs::remove_file(periodic_dir.join(t_rel));
+        }
+        let t1 = std::time::Instant::now();
+        let _ = photo_image(tmp.path(), legacy_id, "thumb").unwrap();
+        let uncached_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "[DR-131 BENCH] orig_bytes={} new_bytes={} orig_dim=2800x1600 new_dim={}x{} thumb_uncached_ms={:.2} thumb_cached_ms={:.2}",
+            legacy_png.len(),
+            std::fs::metadata(&new_abs).unwrap().len(),
+            nw,
+            nh,
+            uncached_ms,
+            cached_ms
+        );
+
+        // 작은 사진은 그대로 유지
+        let small_row = fetch_photo_by_id(&conn2, small_id).unwrap().unwrap();
+        assert_eq!(small_row["id"], small_id);
     }
 }

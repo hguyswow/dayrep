@@ -47,4 +47,14 @@ assert.strictEqual(scPhotos.canHandleSitePaste({ isActiveTab: true, hasMonth: tr
 assert.strictEqual(scPhotos.canHandleSitePaste({ isActiveTab: true, hasMonth: true, activeElement: { tagName: "SELECT" } }), false);
 assert.strictEqual(scPhotos.canHandleSitePaste({ isActiveTab: true, hasMonth: true, activeElement: { tagName: "DIV", isContentEditable: true } }), false);
 
+// 6. 연결 증빙 옵션 라벨 포맷 검증
+const lbl = scPhotos.formatEvidenceOptionLabel(
+  { id: 10, taken_date: "2026.04.05", content: "안전모 10개 및 안전화 5켤레 일괄 구입 내역서", amount: 150000 },
+  0
+);
+assert.strictEqual(lbl.includes("1번"), true);
+assert.strictEqual(lbl.includes("2026.04.05"), true);
+assert.strictEqual(lbl.includes("150,000원"), true);
+assert.strictEqual(lbl.includes("…"), true);
+
 console.log("sc_photos.test.js: all tests passed");

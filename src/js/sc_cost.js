@@ -1559,9 +1559,11 @@
     var tabSiteBtn = el("button", "sc-photo-tab active", "현장사진");
     tabSiteBtn.type = "button";
     tabSiteBtn.id = "sc-tab-site-photos";
+    tabSiteBtn.title = "연결 증빙을 선택하면 날짜·내용이 증빙 기준으로 동기화됩니다";
     var tabEvBtn = el("button", "sc-photo-tab", "증빙사진");
     tabEvBtn.type = "button";
     tabEvBtn.id = "sc-tab-ev-photos";
+    tabEvBtn.title = "증빙사진 카드의 '현장사진 연결' 버튼으로 현장사진(검수)을 연결하면, 현장사진의 날짜·내용이 증빙 내용 기준으로 자동 맞춰집니다.";
     photoTabBar.appendChild(tabSiteBtn);
     photoTabBar.appendChild(tabEvBtn);
     photosPanel.appendChild(photoTabBar);
@@ -2473,10 +2475,14 @@
       if (!siteId) return;
       setSaveStatus("saving", "저장 중…");
       try {
-        await global.scApi("PUT", "/api/sites/" + siteId + "/opening", openingPayload);
-        if (state.currentSiteId === siteId && state.currentMonthId) {
+        var updatedOpening = await global.scApi("PUT", "/api/sites/" + siteId + "/opening", openingPayload);
+        if (state.currentSite && Number(state.currentSite.id) === Number(siteId) && updatedOpening && typeof updatedOpening === "object") {
+          state.currentSite.opening = updatedOpening;
+        }
+        if (Number(state.currentSiteId) === Number(siteId) && state.currentMonthId) {
           state.currentMonth = await global.scApi("GET", "/api/months/" + state.currentMonthId);
           renderGapjiSummary();
+          renderPreviewPages();
         }
         setSaveStatus("saved", "저장됨 ✓");
       } catch (err) {
@@ -2500,6 +2506,9 @@
             patch[String(k)] = Number.isFinite(v) ? Math.round(v) : 0;
           }
           openingDebouncer.schedule(state.currentSiteId, patch);
+        });
+        inp.addEventListener("blur", function () {
+          openingDebouncer.flush();
         });
       })(c);
     }

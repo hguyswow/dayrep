@@ -2,7 +2,8 @@
   "use strict";
 
   var MAX_FILE_BYTES = 20 * 1024 * 1024;
-  var ALLOWED_EXT_RE = /\.(jpe?g|png|webp|bmp)$/i;
+  var MAX_PDF_BYTES = 50 * 1024 * 1024;
+  var ALLOWED_EXT_RE = /\.(jpe?g|png|webp|bmp|pdf)$/i;
   var VISION_ENGINES = ["gemini", "openrouter", "opencode", "lmstudio", "openai_compat"];
   var KEY_REQUIRED_ENGINES = ["gemini", "openrouter", "opencode"];
 
@@ -18,15 +19,29 @@
     [9, "9. 위험성 평가 소요비용"]
   ];
 
+  function buildPdfPageSafeFileName(fileName, page) {
+    var stem = String(fileName || "document")
+      .replace(/\.[^.\/\\]+$/, "")
+      .replace(/[^a-zA-Z0-9가-힣_-]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    if (!stem) stem = "document";
+    return stem + "_p" + String(page || 1) + ".png";
+  }
+
   function validateAiImageFile(file) {
     if (!file || !file.name) {
       return { ok: false, reason: "유효하지 않은 파일입니다." };
     }
     if (!ALLOWED_EXT_RE.test(file.name)) {
-      return { ok: false, reason: file.name + ": 이미지(JPG, PNG, WEBP, BMP)만 분석할 수 있습니다." };
+      return { ok: false, reason: file.name + ": 이미지(JPG, PNG, WEBP, BMP) 또는 PDF만 분석할 수 있습니다." };
     }
-    if (typeof file.size === "number" && file.size > MAX_FILE_BYTES) {
-      return { ok: false, reason: file.name + ": 파일 크기가 20MB를 초과합니다." };
+    var isPdf = /\.pdf$/i.test(file.name);
+    var limit = isPdf ? MAX_PDF_BYTES : MAX_FILE_BYTES;
+    if (typeof file.size === "number" && file.size > limit) {
+      return {
+        ok: false,
+        reason: file.name + ": 파일 크기가 " + (isPdf ? "50MB" : "20MB") + "를 초과합니다."
+      };
     }
     return { ok: true, reason: "" };
   }
@@ -37,7 +52,7 @@
       try { carryover = require("./carryover.js"); } catch (_) {}
     }
     var resolved = (carryover && typeof carryover.resolveAiEngine === "function")
-      ? carryover.resolveAiEngine(settings, "periodic_ai")
+      ? carryover.resolveAiEngine(settings, "vision")
       : null;
     var ai = (settings && settings.ai) || {};
     var engine = resolved ? resolved.engine : String(ai.engine || "hermes").trim().toLowerCase();
@@ -47,21 +62,12 @@
     var hermesEp = resolved ? resolved.endpoint : (ai.hermesEndpoint || "");
     var secrets = maskedSecrets || {};
 
-    if (VISION_ENGINES.indexOf(engine) === -1) {
-      return {
-        ready: false,
-        engine: engine,
-        model: model,
-        options: { endpoint: hermesEp, baseUrl: baseUrl, model: model, temperature: 0.2 },
-        reason: "AI 인식용 엔진(" + engine + ")은 이미지 인식을 지원하지 않습니다. 일일서류 설정에서 Gemini/OpenRouter/OpenCode/LM Studio로 변경하세요."
-      };
-    }
-
     if (KEY_REQUIRED_ENGINES.indexOf(engine) !== -1) {
       var masked = String(secrets[engine] || "").trim();
       if (!masked) {
         return {
           ready: false,
+          textReady: false,
           engine: engine,
           model: model,
           options: { endpoint: hermesEp, baseUrl: baseUrl, model: model, temperature: 0.2 },
@@ -70,8 +76,20 @@
       }
     }
 
+    if (VISION_ENGINES.indexOf(engine) === -1) {
+      return {
+        ready: false,
+        textReady: true,
+        engine: engine,
+        model: model,
+        options: { endpoint: hermesEp, baseUrl: baseUrl, model: model, temperature: 0.2 },
+        reason: "AI 인식용 엔진(" + engine + ")은 이미지/스캔 PDF 인식을 지원하지 않습니다(텍스트 PDF만 가능). 일일서류 설정에서 Gemini/OpenRouter/OpenCode/LM Studio로 변경하세요."
+      };
+    }
+
     return {
       ready: true,
+      textReady: true,
       engine: engine,
       model: model,
       options: {
@@ -269,8 +287,10 @@
       var btn = document.getElementById("btn-sc-ai-analyze-" + lane);
       var cancelBtn = document.getElementById("btn-sc-ai-cancel-" + lane);
       var files = state.lanes[lane] || [];
+      var hasPdf = files.some(function (f) { return f && /\.pdf$/i.test(f.name || ""); });
+      var canRun = Boolean(state.engineStatus.ready || (hasPdf && state.engineStatus.textReady));
       if (btn) {
-        btn.disabled = !state.monthId || !state.engineStatus.ready || state.analyzing || files.length === 0;
+        btn.disabled = !state.monthId || !canRun || state.analyzing || files.length === 0;
       }
       if (cancelBtn) {
         cancelBtn.classList.toggle("hidden", !state.analyzing);
@@ -296,16 +316,17 @@
     var msgEl = document.getElementById("sc-ai-lane-msg-" + lane);
     if (msgEl) {
       if (errs.length > 0) msgEl.textContent = errs.join(" / ");
-      else if (valid.length > 0) msgEl.textContent = valid.length + "개 이미지 선택됨";
+      else if (valid.length > 0) msgEl.textContent = valid.length + "개 파일 선택됨 (PDF는 쪽마다 증빙 1건으로 분석, 최대 20쪽)";
       else msgEl.textContent = "";
     }
     updateAnalyzeButtons();
   }
 
   async function runLaneAnalyze(lane) {
-    if (!state.monthId || state.analyzing || !state.engineStatus.ready) return;
     var files = (state.lanes[lane] || []).slice();
-    if (files.length === 0) return;
+    if (!state.monthId || state.analyzing || files.length === 0) return;
+    var hasPdf = files.some(function (f) { return f && /\.pdf$/i.test(f.name || ""); });
+    if (!state.engineStatus.ready && !(hasPdf && state.engineStatus.textReady)) return;
     var invoke = getInvoke();
     if (!invoke) return;
 
@@ -317,30 +338,118 @@
 
     var progEl = document.getElementById("sc-ai-progress-" + lane);
     var hintKind = lane === "site" ? "site_photo" : "receipt";
+    var tasks = [];
 
-    for (var i = 0; i < files.length; i++) {
+    for (var fi = 0; fi < files.length; fi++) {
       if (state.cancelRequested || state.monthId !== myMonthId || state.monthGen !== myGen) break;
-      var file = files[i];
-      if (progEl) progEl.textContent = "분석 중 (" + (i + 1) + " / " + files.length + "): " + file.name;
+      var file = files[fi];
+      if (/\.pdf$/i.test(file.name || "")) {
+        if (progEl) progEl.textContent = "PDF 페이지 추출 중: " + file.name;
+        try {
+          var pdfB64 = await readFileAsBase64(file);
+          if (state.monthId !== myMonthId || state.monthGen !== myGen) break;
+          var pdfRes = await invoke("periodic_pdf_pages", { data: pdfB64 });
+          var pages = (pdfRes && Array.isArray(pdfRes.pages)) ? pdfRes.pages : [];
+          if (pages.length === 0) {
+            state.results.push({
+              id: "err_" + Date.now() + "_" + fi,
+              error: true,
+              errorMessage: "PDF에서 페이지를 추출하지 못했습니다.",
+              file_name: file.name,
+              checked: false,
+              applied: false
+            });
+          } else {
+            pages.forEach(function (p) {
+              tasks.push({
+                kind: "pdf_page",
+                file: file,
+                page: p.page,
+                displayName: file.name + " (p." + p.page + ")",
+                safeFileName: buildPdfPageSafeFileName(file.name, p.page),
+                text: String(p.text || ""),
+                readableRatio: Number(p.readable_ratio || 0),
+                imageDataUrl: String(p.image_data_url || ""),
+                sha256Page: String(p.sha256_page || "")
+              });
+            });
+          }
+        } catch (pdfErr) {
+          var pdfErrMsg = global.scApi && typeof global.scApi.parseTauriError === "function"
+            ? global.scApi.parseTauriError(pdfErr).detail
+            : (pdfErr && pdfErr.message ? pdfErr.message : String(pdfErr));
+          state.results.push({
+            id: "err_" + Date.now() + "_" + fi,
+            error: true,
+            errorMessage: pdfErrMsg,
+            file_name: file.name,
+            checked: false,
+            applied: false
+          });
+          renderCandidates();
+        }
+      } else {
+        tasks.push({ kind: "image", file: file, displayName: file.name });
+      }
+    }
+
+    for (var i = 0; i < tasks.length; i++) {
+      if (state.cancelRequested || state.monthId !== myMonthId || state.monthGen !== myGen) break;
+      var task = tasks[i];
+      if (progEl) progEl.textContent = "분석 중 (" + (i + 1) + " / " + tasks.length + "): " + task.displayName;
 
       try {
-        var b64 = await readFileAsBase64(file);
-        if (state.monthId !== myMonthId || state.monthGen !== myGen) break;
+        if (task.kind === "pdf_page") {
+          var compactLen = task.text.replace(/\s+/g, "").length;
+          var useTextMode = compactLen >= 40 && task.readableRatio >= 0.5;
+          if (!useTextMode) {
+            if (!state.engineStatus.ready) {
+              throw new Error("비전 미지원 엔진에서는 스캔/이미지 PDF 페이지를 분석할 수 없습니다.");
+            }
+            if (!task.imageDataUrl) {
+              throw new Error("PDF 페이지 이미지 렌더링에 실패했고 추출 가능한 텍스트도 부족합니다.");
+            }
+          }
+          var analyzeParams = {
+            monthId: myMonthId,
+            fileName: task.safeFileName,
+            data: useTextMode ? "" : task.imageDataUrl,
+            hintKind: hintKind,
+            engine: state.engineStatus.engine,
+            options: state.engineStatus.options,
+            sha256Key: task.sha256Page
+          };
+          if (useTextMode) {
+            analyzeParams.textContent = task.text;
+          }
+          var pdfPageRes = await invoke("periodic_ai_analyze", analyzeParams);
+          if (state.monthId !== myMonthId || state.monthGen !== myGen) break;
+          var pdfPreview = task.imageDataUrl || "";
+          var pdfCand = normalizeAnalyzeResponse(pdfPageRes, task.safeFileName, pdfPreview, pdfPreview);
+          pdfCand.display_name = task.displayName;
+          state.results.push(pdfCand);
+        } else {
+          if (!state.engineStatus.ready) {
+            throw new Error(state.engineStatus.reason || "이미지 분석을 지원하지 않는 AI 엔진입니다.");
+          }
+          var b64 = await readFileAsBase64(task.file);
+          if (state.monthId !== myMonthId || state.monthGen !== myGen) break;
 
-        var res = await invoke("periodic_ai_analyze", {
-          monthId: myMonthId,
-          fileName: file.name,
-          data: b64,
-          hintKind: hintKind,
-          engine: state.engineStatus.engine,
-          options: state.engineStatus.options
-        });
-        if (state.monthId !== myMonthId || state.monthGen !== myGen) break;
+          var res = await invoke("periodic_ai_analyze", {
+            monthId: myMonthId,
+            fileName: task.file.name,
+            data: b64,
+            hintKind: hintKind,
+            engine: state.engineStatus.engine,
+            options: state.engineStatus.options
+          });
+          if (state.monthId !== myMonthId || state.monthGen !== myGen) break;
 
-        var previewUrl = "";
-        try { previewUrl = URL.createObjectURL(file); } catch (_) {}
+          var previewUrl = "";
+          try { previewUrl = URL.createObjectURL(task.file); } catch (_) {}
 
-        state.results.push(normalizeAnalyzeResponse(res, file.name, b64, previewUrl));
+          state.results.push(normalizeAnalyzeResponse(res, task.file.name, b64, previewUrl));
+        }
       } catch (err) {
         if (state.monthId !== myMonthId || state.monthGen !== myGen) break;
         var errMsg = global.scApi && typeof global.scApi.parseTauriError === "function"
@@ -350,7 +459,7 @@
           id: "err_" + Date.now() + "_" + i,
           error: true,
           errorMessage: errMsg,
-          file_name: file.name,
+          file_name: task.displayName,
           checked: false,
           applied: false
         });
@@ -361,7 +470,7 @@
     if (state.monthId === myMonthId && state.monthGen === myGen) {
       state.analyzing = false;
       if (progEl) {
-        progEl.textContent = state.cancelRequested ? "분석이 취소되었습니다." : "분석 완료 (" + files.length + "건)";
+        progEl.textContent = state.cancelRequested ? "분석이 취소되었습니다." : "분석 완료 (" + tasks.length + "건)";
       }
       updateAnalyzeButtons();
     }
@@ -421,6 +530,23 @@
       return;
     }
 
+    var errorCount = state.results.filter(function (r) { return Boolean(r && r.error); }).length;
+    if (errorCount > 0) {
+      var errToolbar = el("div", "sc-ai-err-toolbar");
+      errToolbar.style.display = "flex";
+      errToolbar.style.justifyContent = "flex-end";
+      errToolbar.style.marginBottom = "8px";
+      var clearAllBtn = el("button", "btn-secondary sc-btn sc-btn-xs", "실패 항목 모두 지우기 (" + errorCount + ")");
+      clearAllBtn.type = "button";
+      clearAllBtn.id = "btn-sc-ai-clear-errors";
+      clearAllBtn.addEventListener("click", function () {
+        state.results = state.results.filter(function (r) { return !r || !r.error; });
+        renderCandidates();
+      });
+      errToolbar.appendChild(clearAllBtn);
+      box.appendChild(errToolbar);
+    }
+
     state.results.forEach(function (item, idx) {
       var card = el("div", "sc-ai-card" + (item.applied ? " sc-ai-card-applied" : "") + (item.error ? " sc-ai-card-error" : ""));
       card.dataset.idx = String(idx);
@@ -435,11 +561,21 @@
         chk.addEventListener("change", function () { item.checked = chk.checked; });
         head.appendChild(chk);
       }
-      head.appendChild(el("span", "sc-ai-card-title", item.file_name || "이미지"));
+      head.appendChild(el("span", "sc-ai-card-title", item.display_name || item.file_name || "이미지"));
       if (item.applied) {
         head.appendChild(el("span", "sc-ai-badge sc-ai-badge-ok", "반영됨"));
       } else if (item.error) {
         head.appendChild(el("span", "sc-ai-badge sc-ai-badge-err", "실패"));
+        var delBtn = el("button", "btn-secondary sc-btn sc-btn-xs sc-ai-err-del", "×");
+        delBtn.type = "button";
+        delBtn.title = "지우기";
+        delBtn.setAttribute("aria-label", "실패 항목 지우기");
+        delBtn.style.marginLeft = "auto";
+        delBtn.addEventListener("click", function () {
+          state.results.splice(idx, 1);
+          renderCandidates();
+        });
+        head.appendChild(delBtn);
       } else {
         head.appendChild(el("span", "sc-ai-badge", item.kind === "site_photo" ? "현장사진" : "영수증/증빙"));
       }
@@ -562,12 +698,21 @@
           lRow.appendChild(descInp);
 
           var qInp = el("input", "sc-input sc-ai-ln-qty");
-          qInp.type = "number";
-          qInp.step = "0.1";
-          qInp.min = "0.1";
-          qInp.value = String(ln.qty || 1);
+          qInp.type = "text";
+          qInp.inputMode = "decimal";
+          qInp.title = "1/2처럼 분수로 입력할 수 있습니다";
+          qInp.value = (global.scItems && typeof global.scItems.formatQtyFraction === "function")
+            ? global.scItems.formatQtyFraction(ln.qty || 1)
+            : String(ln.qty || 1);
           qInp.disabled = Boolean(item.applied);
-          qInp.addEventListener("input", function () { ln.qty = Number(qInp.value) || 1; });
+          qInp.addEventListener("input", function () {
+            if (global.scItems && typeof global.scItems.parseQtyInput === "function") {
+              var pq = global.scItems.parseQtyInput(qInp.value);
+              if (pq.ok) ln.qty = pq.value;
+            } else {
+              ln.qty = Number(qInp.value) || 1;
+            }
+          });
           lRow.appendChild(qInp);
 
           var pInp = el("input", "sc-input sc-ai-ln-price");
@@ -675,7 +820,7 @@
 
     var fin = document.createElement("input");
     fin.type = "file";
-    fin.accept = ".jpg,.jpeg,.png,.webp,.bmp";
+    fin.accept = ".jpg,.jpeg,.png,.webp,.bmp,.pdf";
     fin.multiple = true;
     fin.className = "hidden";
     fin.id = "sc-ai-file-" + lane;
@@ -743,8 +888,8 @@
     container.appendChild(engBar);
 
     var lanesRow = el("div", "sc-ai-lanes");
-    lanesRow.appendChild(buildLaneBox("receipt", "영수증 / 증빙자료 (이미지)", "영수증·거래명세서 이미지를 끌어다 놓거나 선택하세요"));
-    lanesRow.appendChild(buildLaneBox("site", "현장사진 (이미지)", "안전시설·보호구 현장사진을 끌어다 놓거나 선택하세요"));
+    lanesRow.appendChild(buildLaneBox("receipt", "영수증 / 증빙자료 (이미지·PDF)", "영수증·거래명세서 이미지 또는 PDF를 끌어다 놓거나 선택하세요 (PDF는 쪽마다 증빙 1건으로 분석, 최대 20쪽)"));
+    lanesRow.appendChild(buildLaneBox("site", "현장사진 (이미지·PDF)", "안전시설·보호구 현장사진 이미지 또는 PDF를 끌어다 놓거나 선택하세요 (PDF는 쪽마다 증빙 1건으로 분석, 최대 20쪽)"));
     container.appendChild(lanesRow);
 
     var candBox = el("div", "sc-ai-candidates");
@@ -1035,6 +1180,7 @@
     extractEvidenceSuggestion: extractEvidenceSuggestion,
     buildEvidenceApplyPlan: buildEvidenceApplyPlan,
     executeEvidenceApplyPlan: executeEvidenceApplyPlan,
+    buildPdfPageSafeFileName: buildPdfPageSafeFileName,
     validateAiImageFile: validateAiImageFile,
     checkVisionEngineStatus: checkVisionEngineStatus,
     formatDefaultEvidenceContent: formatDefaultEvidenceContent,

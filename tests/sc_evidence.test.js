@@ -1,11 +1,39 @@
 const assert = require("assert");
 const scEv = require("../src/js/sc_evidence.js");
 
-// 1. PDF 거부 및 이미지 선검사
+// 1. PDF 허용(50MB 이하) 및 이미지 선검사
 const pdfRes = scEv.validateEvidenceFile({ name: "receipt.PDF", size: 1024 });
-assert.strictEqual(pdfRes.ok, false);
+assert.strictEqual(pdfRes.ok, true);
 assert.strictEqual(pdfRes.isPdf, true);
-assert.ok(pdfRes.reason.includes("이미지만 지원"));
+
+const pdfTooBig = scEv.validateEvidenceFile({ name: "big.pdf", size: 50 * 1024 * 1024 + 1 });
+assert.strictEqual(pdfTooBig.ok, false);
+assert.strictEqual(pdfTooBig.isPdf, true);
+
+assert.strictEqual(scEv.buildPdfPageSafeFileName("증빙(4월).pdf", 2), "증빙_4월_p2.png");
+
+// 1-1. 대지 일괄 이동 대상 및 라벨 포맷 검증
+const sampleMonth = {
+  evidence_boards: [
+    { id: 10, name: "안전시설 대지", per_page: 2, fit_mode: "cover" },
+    { id: 20, name: "보호구 대지", per_page: 1, fit_mode: "contain" }
+  ],
+  photos: [
+    { id: 1, kind: "evidence", board_id: null },
+    { id: 2, kind: "evidence", board_id: 10 },
+    { id: 3, kind: "evidence", board_id: 10 }
+  ]
+};
+const targetsFromBasic = scEv.buildMoveTargetBoards(sampleMonth, null);
+assert.strictEqual(targetsFromBasic.length, 2);
+assert.strictEqual(targetsFromBasic[0].label, "안전시설 대지 (2장 · 2장/쪽 · 채우기)");
+assert.strictEqual(targetsFromBasic[1].label, "보호구 대지 (0장 · 1장/쪽 · 맞춤)");
+
+const targetsFrom10 = scEv.buildMoveTargetBoards(sampleMonth, 10);
+assert.strictEqual(targetsFrom10.length, 2);
+assert.strictEqual(targetsFrom10[0].id, null);
+assert.strictEqual(targetsFrom10[0].label, "기본 대지 (1장)");
+assert.strictEqual(targetsFrom10[1].id, 20);
 
 assert.strictEqual(scEv.validateEvidenceFile({ name: "receipt.png", size: 2048 }).ok, true);
 assert.strictEqual(scEv.validateEvidenceFile({ name: "receipt.jpg", size: 20 * 1024 * 1024 + 1 }).ok, false);

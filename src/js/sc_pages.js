@@ -145,7 +145,22 @@
           var amt = Math.round(Number(it.amount || 0)) || 0;
           subtotal += amt;
           var qtyNum = parseFloat(it.qty);
-          var qtyStr = Number.isFinite(qtyNum) ? String(qtyNum) : "1";
+          var qtyStr = (global.scItems && typeof global.scItems.formatQtyFraction === "function")
+            ? global.scItems.formatQtyFraction(qtyNum)
+            : (function (q) {
+                if (!Number.isFinite(q) || q <= 0) return "1";
+                var ri = Math.round(q);
+                if (Math.abs(q - ri) < 1e-6) return String(ri);
+                var w = Math.floor(q + 1e-9);
+                var f = q - w;
+                for (var d = 2; d <= 12; d++) {
+                  var n = Math.round(f * d);
+                  if (n >= 1 && n < d && Math.abs(f - n / d) <= 1e-6) {
+                    return w > 0 ? (w + " " + n + "/" + d) : (n + "/" + d);
+                  }
+                }
+                return String(Math.round(q * 10000) / 10000);
+              })(qtyNum);
           var priceNum = Math.round(Number(it.unit_price || 0)) || 0;
           allRows.push({
             type: "item",

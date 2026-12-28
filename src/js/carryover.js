@@ -170,7 +170,30 @@
     "claude_cli",
     "claude_mcp"
   ];
-  var AI_FEATURE_KEYS = ["edu", "risk", "batch", "assistant", "periodic_ai"];
+  var AI_FEATURE_KEYS = ["edu", "risk", "batch", "assistant", "periodic_ai", "vision"];
+  var MAX_AI_PRESETS = 30;
+
+  function normalizePresets(raw) {
+    if (!Array.isArray(raw)) return [];
+    var seen = {};
+    var out = [];
+    for (var i = 0; i < raw.length && out.length < MAX_AI_PRESETS; i++) {
+      var item = raw[i];
+      if (!item || typeof item !== "object") continue;
+      var id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!id || id.length > 64 || /[\s\x00-\x1f]/.test(id) || seen[id]) continue;
+      var name = typeof item.name === "string" ? item.name.trim().slice(0, 40) : "";
+      var engine = typeof item.engine === "string" ? item.engine.trim() : "";
+      if (!name || SUPPORTED_AI_ENGINES.indexOf(engine) === -1) continue;
+      var model = typeof item.model === "string" ? item.model.trim().slice(0, 200) : "";
+      var baseUrl = typeof item.baseUrl === "string" ? item.baseUrl.trim().slice(0, 300) : "";
+      seen[id] = true;
+      var entry = { id: id, name: name, engine: engine, model: model };
+      if (baseUrl) entry.baseUrl = baseUrl;
+      out.push(entry);
+    }
+    return out;
+  }
 
   function normalizeFeatureEngines(raw) {
     var src = raw && typeof raw === "object" ? raw : {};
@@ -179,7 +202,10 @@
       var val = src[fk];
       if (typeof val === "string") {
         var trimmed = val.trim();
-        if (trimmed && SUPPORTED_AI_ENGINES.indexOf(trimmed) !== -1) {
+        if (!trimmed) return;
+        if (SUPPORTED_AI_ENGINES.indexOf(trimmed) !== -1) {
+          out[fk] = trimmed;
+        } else if (trimmed.indexOf("preset:") === 0 && trimmed.length > 7 && !/[\s\x00-\x1f]/.test(trimmed)) {
           out[fk] = trimmed;
         }
       }
@@ -205,8 +231,40 @@
         ? a.hermesEndpoint
         : "http://127.0.0.1:7860/api/generate",
       endpoints: endpoints,
+      presets: normalizePresets(a.presets),
       featureEngines: normalizeFeatureEngines(a.featureEngines)
     };
+  }
+
+  function resolveFeatureTarget(ai, rawVal) {
+    if (typeof rawVal !== "string" || !rawVal) return null;
+    if (rawVal.indexOf("preset:") === 0) {
+      var pid = rawVal.slice(7);
+      var presets = Array.isArray(ai.presets) ? ai.presets : [];
+      for (var i = 0; i < presets.length; i++) {
+        if (presets[i] && presets[i].id === pid) {
+          var p = presets[i];
+          var pep = (ai.endpoints && ai.endpoints[p.engine]) || {};
+          return {
+            engine: p.engine,
+            baseUrl: p.baseUrl || pep.baseUrl || "",
+            model: p.model || pep.model || "",
+            presetName: p.name || ""
+          };
+        }
+      }
+      return null;
+    }
+    if (SUPPORTED_AI_ENGINES.indexOf(rawVal) !== -1) {
+      var ep = (ai.endpoints && ai.endpoints[rawVal]) || {};
+      return {
+        engine: rawVal,
+        baseUrl: ep.baseUrl || "",
+        model: ep.model || "",
+        presetName: ""
+      };
+    }
+    return null;
   }
 
   function resolveAiEngine(settings, feature) {
@@ -214,17 +272,31 @@
     var ai = norm.ai || {};
     var fe = ai.featureEngines || {};
     var baseEngine = (typeof ai.engine === "string" && ai.engine.trim()) ? ai.engine.trim() : "hermes";
-    var picked = (feature && typeof fe[feature] === "string" && SUPPORTED_AI_ENGINES.indexOf(fe[feature]) !== -1)
-      ? fe[feature]
-      : "";
-    var engine = picked || baseEngine || "hermes";
-    var ep = (ai.endpoints && ai.endpoints[engine]) || {};
+    var hit = null;
+    if (feature === "vision") {
+      hit = resolveFeatureTarget(ai, fe.vision) || resolveFeatureTarget(ai, fe.periodic_ai);
+    } else if (feature) {
+      hit = resolveFeatureTarget(ai, fe[feature]);
+    }
+    if (hit) {
+      return {
+        engine: hit.engine,
+        endpoint: ai.hermesEndpoint || "",
+        baseUrl: hit.baseUrl,
+        model: hit.model,
+        presetName: hit.presetName,
+        isOverride: true,
+        defaultEngine: baseEngine
+      };
+    }
+    var ep = (ai.endpoints && ai.endpoints[baseEngine]) || {};
     return {
-      engine: engine,
+      engine: baseEngine,
       endpoint: ai.hermesEndpoint || "",
       baseUrl: ep.baseUrl || "",
       model: ep.model || "",
-      isOverride: Boolean(picked),
+      presetName: "",
+      isOverride: false,
       defaultEngine: baseEngine
     };
   }

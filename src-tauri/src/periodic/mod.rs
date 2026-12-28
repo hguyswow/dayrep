@@ -6,6 +6,7 @@ pub mod db;
 pub mod domain;
 pub mod export;
 pub mod import;
+pub mod pdf_extract;
 pub mod photos;
 pub mod repo;
 pub mod signature;

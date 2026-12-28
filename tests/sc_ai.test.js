@@ -6,7 +6,8 @@ const scAi = require("../src/js/sc_ai.js");
 // 1. 파일 확장자/크기 검증
 assert.strictEqual(scAi.validateAiImageFile({ name: "a.jpg", size: 1000 }).ok, true);
 assert.strictEqual(scAi.validateAiImageFile({ name: "b.PNG", size: 1000 }).ok, true);
-assert.strictEqual(scAi.validateAiImageFile({ name: "c.pdf", size: 1000 }).ok, false);
+assert.strictEqual(scAi.validateAiImageFile({ name: "c.pdf", size: 1000 }).ok, true);
+assert.strictEqual(scAi.validateAiImageFile({ name: "big.pdf", size: 51 * 1024 * 1024 }).ok, false);
 assert.strictEqual(scAi.validateAiImageFile({ name: "d.xlsx", size: 1000 }).ok, false);
 assert.strictEqual(scAi.validateAiImageFile({ name: "big.jpg", size: 21 * 1024 * 1024 }).ok, false);
 
@@ -263,7 +264,11 @@ assert.strictEqual(sugBadAmt.amount, null);
   });
   assert.ok(rollbackCalls.some((c) => c.method === "DELETE" && c.url.endsWith("/items/401")));
 
-  // 6. innerHTML 사용 0건 정적 검증
+  // 6. PDF 페이지 안전 파일명 생성 검증
+  assert.strictEqual(scAi.buildPdfPageSafeFileName("영수증(4월).pdf", 2), "영수증_4월_p2.png");
+  assert.strictEqual(scAi.buildPdfPageSafeFileName("receipt.PDF", 1), "receipt_p1.png");
+
+  // 7. innerHTML 사용 0건 정적 검증
   const src = fs.readFileSync(path.join(__dirname, "../src/js/sc_ai.js"), "utf8");
   assert.strictEqual(src.includes("innerHTML"), false, "sc_ai.js must not use innerHTML");
   const evSrc = fs.readFileSync(path.join(__dirname, "../src/js/sc_evidence.js"), "utf8");

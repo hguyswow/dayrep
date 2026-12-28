@@ -119,6 +119,7 @@
   var container = null;
   var lastRenderedMonthId = null;
   var currentPhotos = [];
+  var currentEvidencePhotos = [];
   var debouncers = {};
   var thumbCache = {};
   var thumbQueue = [];
@@ -421,9 +422,91 @@
     }
   }
 
+  function formatEvidenceOptionLabel(ev, index) {
+    var num = String((index || 0) + 1) + "번";
+    var date = (ev && ev.taken_date) ? String(ev.taken_date) : "-";
+    var rawContent = (ev && ev.content) ? String(ev.content).trim() : "";
+    var shortContent = rawContent.length > 20 ? rawContent.slice(0, 20) + "…" : (rawContent || "내용없음");
+    var amt = (ev && ev.amount !== null && ev.amount !== undefined && ev.amount !== "")
+      ? Number(ev.amount).toLocaleString("ko-KR") + "원"
+      : "-";
+    return num + " · " + date + " · " + shortContent + " · " + amt;
+  }
+
+  async function openEvidencePreviewModal(evId) {
+    if (!evId || !ctx || !ctx.scApi) return;
+    var prev = document.getElementById("sc-photo-ev-lightbox");
+    if (prev) prev.remove();
+
+    var evObj = currentEvidencePhotos.find(function (e) { return Number(e.id) === Number(evId); }) || {};
+    var backdrop = el("div", "sc-modal-backdrop");
+    backdrop.id = "sc-photo-ev-lightbox";
+    var onKey = function (e) {
+      if (e.key === "Escape") closeIt();
+    };
+    function closeIt() {
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+    }
+    backdrop.addEventListener("click", function (e) {
+      if (e.target === backdrop) closeIt();
+    });
+    document.addEventListener("keydown", onKey);
+
+    var box = el("div", "sc-modal-box sc-ev-lightbox-box");
+    var head = el("div", "sc-ev-lightbox-head");
+    head.appendChild(el("h3", "sc-modal-title", "연결 증빙 미리보기"));
+    var closeBtn = el("button", "btn-secondary sc-btn sc-btn-xs", "×");
+    closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", "닫기");
+    closeBtn.addEventListener("click", closeIt);
+    head.appendChild(closeBtn);
+    box.appendChild(head);
+
+    var metaTxt = (evObj.taken_date || "일자 미입력") + (evObj.content ? " · " + evObj.content : "");
+    var metaEl = el("div", "muted sc-ev-lightbox-meta", metaTxt);
+    metaEl.style.marginBottom = "8px";
+    box.appendChild(metaEl);
+
+    var body = el("div", "sc-ev-lightbox-body");
+    var statusTxt = el("div", "muted", "이미지를 불러오는 중…");
+    var fullImg = el("img", "sc-ev-lightbox-img hidden");
+    fullImg.alt = "연결 증빙 미리보기";
+    body.appendChild(statusTxt);
+    body.appendChild(fullImg);
+    box.appendChild(body);
+    backdrop.appendChild(box);
+    (document.body || container).appendChild(backdrop);
+
+    try {
+      var res = await ctx.scApi("GET", "/api/photos/" + evId + "/image?mode=print");
+      if (!backdrop.isConnected) return;
+      if (res && res.data) {
+        fullImg.src = "data:" + (res.mime || "image/jpeg") + ";base64," + res.data;
+        fullImg.classList.remove("hidden");
+        statusTxt.remove();
+      } else {
+        statusTxt.textContent = "이미지를 불러오지 못했습니다.";
+      }
+    } catch (_) {
+      if (backdrop.isConnected) statusTxt.textContent = "이미지를 불러오지 못했습니다.";
+    }
+  }
+
+  async function refreshCurrentMonth(mid) {
+    if (!mid || !ctx || !ctx.scApi) return;
+    var fresh = await ctx.scApi("GET", "/api/months/" + mid);
+    if (ctx.getMonthId && ctx.getMonthId() !== mid) return;
+    render(fresh);
+    if (typeof ctx.onMonthDataUpdated === "function") {
+      ctx.onMonthDataUpdated(fresh);
+    }
+  }
+
   function buildPhotoCard(photo, idx, total) {
     var card = el("div", "sc-photo-card");
     card.setAttribute("data-photo-id", String(photo.id));
+    var isLinked = Boolean(photo.ev_photo_id);
 
     var thumbBox = el("div", "sc-photo-thumb-box");
     var img = el("img", "sc-photo-thumb");
@@ -455,15 +538,20 @@
 
     var dateWrap = el("label", "sc-photo-field");
     dateWrap.appendChild(el("span", "", "촬영일자"));
-    var dateIn = el("input", "sc-input sc-photo-date");
+    var dateIn = el("input", "sc-input sc-photo-date" + (isLinked ? " sc-input-linked" : ""));
     dateIn.type = "text";
     dateIn.value = photo.taken_date || "";
     dateIn.placeholder = "YYYY.MM.DD";
+    dateIn.readOnly = isLinked;
+    if (isLinked) dateIn.title = "증빙을 수정하면 자동으로 바뀝니다";
     dateIn.addEventListener("input", function () {
+      if (isLinked) return;
       photo.taken_date = dateIn.value;
       scheduleFieldSave(photo.id, "taken_date", function () { return dateIn.value; });
     });
-    dateIn.addEventListener("blur", function () { flushPhotoField(photo.id, "taken_date"); });
+    dateIn.addEventListener("blur", function () {
+      if (!isLinked) flushPhotoField(photo.id, "taken_date");
+    });
     dateWrap.appendChild(dateIn);
 
     row1.appendChild(locWrap);
@@ -471,16 +559,78 @@
 
     var contentWrap = el("label", "sc-photo-field sc-photo-field-wide");
     contentWrap.appendChild(el("span", "", "내용"));
-    var contentIn = el("input", "sc-input sc-photo-content");
+    var contentIn = el("input", "sc-input sc-photo-content" + (isLinked ? " sc-input-linked" : ""));
     contentIn.type = "text";
     contentIn.value = photo.content || "";
     contentIn.placeholder = "작업 및 안전조치 내용";
+    contentIn.readOnly = isLinked;
+    if (isLinked) contentIn.title = "증빙을 수정하면 자동으로 바뀝니다";
     contentIn.addEventListener("input", function () {
+      if (isLinked) return;
       photo.content = contentIn.value;
       scheduleFieldSave(photo.id, "content", function () { return contentIn.value; });
     });
-    contentIn.addEventListener("blur", function () { flushPhotoField(photo.id, "content"); });
+    contentIn.addEventListener("blur", function () {
+      if (!isLinked) flushPhotoField(photo.id, "content");
+    });
     contentWrap.appendChild(contentIn);
+
+    var evLinkRow = el("div", "sc-photo-field-row sc-photo-ev-row");
+    var evWrap = el("label", "sc-photo-field sc-photo-field-wide");
+    var evLblRow = el("span", "sc-photo-ev-lbl");
+    evLblRow.appendChild(document.createTextNode("연결 증빙"));
+    if (isLinked) {
+      var syncBadge = el("span", "sc-ai-badge sc-ai-badge-ok sc-photo-linked-badge", "증빙 연동");
+      syncBadge.title = "증빙을 수정하면 자동으로 바뀝니다";
+      syncBadge.style.marginLeft = "6px";
+      evLblRow.appendChild(syncBadge);
+    }
+    evWrap.appendChild(evLblRow);
+
+    var evSelRow = el("div", "sc-photo-ev-sel-row");
+    evSelRow.style.display = "flex";
+    evSelRow.style.gap = "6px";
+    evSelRow.style.alignItems = "center";
+
+    var evSel = el("select", "sc-select sc-photo-ev-sel");
+    evSel.style.flex = "1";
+    var noneOpt = el("option", "", "연결 없음");
+    noneOpt.value = "";
+    evSel.appendChild(noneOpt);
+    currentEvidencePhotos.forEach(function (ev, eIdx) {
+      var opt = el("option", "", formatEvidenceOptionLabel(ev, eIdx));
+      opt.value = String(ev.id);
+      evSel.appendChild(opt);
+    });
+    evSel.value = photo.ev_photo_id ? String(photo.ev_photo_id) : "";
+
+    var evViewBtn = el("button", "btn-secondary sc-btn sc-btn-xs sc-photo-ev-view", "크게 보기");
+    evViewBtn.type = "button";
+    evViewBtn.disabled = !evSel.value;
+    evViewBtn.addEventListener("click", function () {
+      if (evSel.value) openEvidencePreviewModal(Number(evSel.value));
+    });
+
+    evSel.addEventListener("change", async function () {
+      var mid = ctx && ctx.getMonthId ? ctx.getMonthId() : null;
+      var nextEvId = evSel.value ? Number(evSel.value) : null;
+      evViewBtn.disabled = !nextEvId;
+      evSel.disabled = true;
+      try {
+        await ctx.scApi("PUT", "/api/photos/" + photo.id, { ev_photo_id: nextEvId });
+        if (ctx.setSaveStatus) ctx.setSaveStatus("saved", "저장됨");
+        await refreshCurrentMonth(mid);
+      } catch (err) {
+        evSel.disabled = false;
+        evSel.value = photo.ev_photo_id ? String(photo.ev_photo_id) : "";
+        evViewBtn.disabled = !evSel.value;
+        if (ctx.setSaveStatus) ctx.setSaveStatus("error", "연결 실패: " + formatErr(err));
+      }
+    });
+    evSelRow.appendChild(evSel);
+    evSelRow.appendChild(evViewBtn);
+    evWrap.appendChild(evSelRow);
+    evLinkRow.appendChild(evWrap);
 
     var actions = el("div", "sc-photo-actions");
     var stampLabel = el("label", "sc-check-label");
@@ -533,6 +683,7 @@
 
     body.appendChild(row1);
     body.appendChild(contentWrap);
+    body.appendChild(evLinkRow);
     body.appendChild(actions);
 
     card.appendChild(thumbBox);
@@ -679,6 +830,7 @@
     }
     var photos = (monthData && Array.isArray(monthData.photos)) ? monthData.photos : [];
     currentPhotos = photos.filter(function (p) { return p && p.kind === "site"; });
+    currentEvidencePhotos = photos.filter(function (p) { return p && p.kind === "evidence"; });
     renderCards();
   }
 
@@ -688,6 +840,7 @@
     flush: flush,
     cancelAll: cancelAll,
     setTabActive: setTabActive,
+    formatEvidenceOptionLabel: formatEvidenceOptionLabel,
     validatePhotoFile: validatePhotoFile,
     normalizeRotation: normalizeRotation,
     normalizePhotoPayload: normalizePhotoPayload,

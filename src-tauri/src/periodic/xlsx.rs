@@ -614,6 +614,11 @@ fn render_eulji_sheet(wb: &mut Workbook, month: &Value) -> Result<(), String> {
         .set_align(FormatAlign::Center)
         .set_align(FormatAlign::VerticalCenter)
         .set_num_format("#,##0.##");
+    let qty_frac_fmt = base_format(8.5)
+        .set_border(FormatBorder::Thin)
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_num_format("# ?/?");
     let num_right_fmt = base_format(8.5)
         .set_border(FormatBorder::Thin)
         .set_align(FormatAlign::Right)
@@ -674,7 +679,26 @@ fn render_eulji_sheet(wb: &mut Workbook, month: &Value) -> Result<(), String> {
                     .map_err(map_xlsx_err)?;
                 ws.write_string_with_format(curr_row, 2, desc, &desc_fmt)
                     .map_err(map_xlsx_err)?;
-                let qf = if (qty - qty.trunc()).abs() < 1e-9 { &qty_int_fmt } else { &qty_dec_fmt };
+                let is_common_frac = |q: f64| -> bool {
+                    if q <= 0.0 || (q - q.round()).abs() < 1e-6 {
+                        return false;
+                    }
+                    let frac = q - q.floor();
+                    for d in 2..=12 {
+                        let n = (frac * d as f64).round();
+                        if n >= 1.0 && n < d as f64 && (frac - n / d as f64).abs() <= 1e-6 {
+                            return true;
+                        }
+                    }
+                    false
+                };
+                let qf = if (qty - qty.trunc()).abs() < 1e-9 {
+                    &qty_int_fmt
+                } else if is_common_frac(qty) {
+                    &qty_frac_fmt
+                } else {
+                    &qty_dec_fmt
+                };
                 ws.write_number_with_format(curr_row, 3, qty, qf).map_err(map_xlsx_err)?;
                 ws.write_number_with_format(curr_row, 4, unit_p, &num_right_fmt)
                     .map_err(map_xlsx_err)?;

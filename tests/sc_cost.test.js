@@ -48,6 +48,18 @@ async function runTests() {
   // loadSavedZoom / saveZoom (node 환경 localStorage 없음 예외 무시 포함)
   assert.strictEqual(scCost.loadSavedZoom("k", 0.6, 0.3, 1.2), 0.6);
 
+  // DR-130: 현장사진/증빙사진 탭 버튼 title 툴팁 존재 확인
+  const fs = require("fs");
+  const path = require("path");
+  const costSrc = fs.readFileSync(path.join(__dirname, "../src/js/sc_cost.js"), "utf8");
+  assert.ok(costSrc.includes("tabSiteBtn.title = \"연결 증빙을 선택하면 날짜·내용이 증빙 기준으로 동기화됩니다\""), "tabSiteBtn title missing");
+  assert.ok(costSrc.includes("tabEvBtn.title = \"증빙사진 카드의 '현장사진 연결' 버튼으로 현장사진(검수)을 연결하면, 현장사진의 날짜·내용이 증빙 내용 기준으로 자동 맞춰집니다.\""), "tabEvBtn title missing");
+
+  // DR-134: 개시누계 저장 시 state.currentSite.opening 갱신, 미리보기 재렌더, blur flush 존재 확인
+  assert.ok(costSrc.includes("state.currentSite.opening = updatedOpening"), "openingDebouncer must update state.currentSite.opening");
+  assert.ok(costSrc.includes("renderGapjiSummary();\n          renderPreviewPages();") || costSrc.includes("renderGapjiSummary();\r\n          renderPreviewPages();"), "openingDebouncer must refresh preview pages");
+  assert.ok(costSrc.includes("openingDebouncer.flush()"), "opening input blur must flush debouncer");
+
   console.log("sc_cost.test.js: all tests passed");
 }
 

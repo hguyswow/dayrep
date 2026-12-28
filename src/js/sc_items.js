@@ -13,8 +13,61 @@
     [9, "9. 위험성 평가 등에 따른 소요비용"]
   ];
 
+  function parseQtyInput(raw) {
+    var s = String(raw === undefined || raw === null ? "" : raw).trim();
+    if (!s) {
+      return { ok: false, error: "수량을 입력하세요." };
+    }
+    var val = NaN;
+    var mixM = s.match(/^(\d+)\s+(\d+)\s*\/\s*(\d+)$/);
+    if (mixM) {
+      var whole = Number(mixM[1]);
+      var num = Number(mixM[2]);
+      var den = Number(mixM[3]);
+      if (den === 0) return { ok: false, error: "분모는 0일 수 없습니다." };
+      val = whole + num / den;
+    } else {
+      var fracM = s.match(/^(\d+)\s*\/\s*(\d+)$/);
+      if (fracM) {
+        var fNum = Number(fracM[1]);
+        var fDen = Number(fracM[2]);
+        if (fDen === 0) return { ok: false, error: "분모는 0일 수 없습니다." };
+        val = fNum / fDen;
+      } else if (/^\d+(?:\.\d+)?$/.test(s)) {
+        val = Number(s);
+      } else {
+        return { ok: false, error: "숫자 또는 분수(예: 1/2, 1 1/2)로 입력하세요." };
+      }
+    }
+    if (!Number.isFinite(val) || val <= 0) {
+      return { ok: false, error: "수량은 0보다 커야 합니다." };
+    }
+    return { ok: true, value: val };
+  }
+
+  function formatQtyFraction(qty) {
+    var q = Number(qty);
+    if (!Number.isFinite(q) || q <= 0) return "1";
+    var roundedInt = Math.round(q);
+    if (Math.abs(q - roundedInt) < 1e-6) {
+      return String(roundedInt);
+    }
+    var whole = Math.floor(q + 1e-9);
+    var frac = q - whole;
+    if (frac < 1e-6) {
+      return String(whole);
+    }
+    for (var d = 2; d <= 12; d++) {
+      var n = Math.round(frac * d);
+      if (n >= 1 && n < d && Math.abs(frac - n / d) <= 1e-6) {
+        return whole > 0 ? (whole + " " + n + "/" + d) : (n + "/" + d);
+      }
+    }
+    return String(Math.round(q * 10000) / 10000);
+  }
+
   function calcItemAmount(qty, unitPrice) {
-    var q = parseFloat(qty);
+    var q = typeof qty === "number" ? qty : (parseQtyInput(qty).ok ? parseQtyInput(qty).value : parseFloat(qty));
     var p = parseInt(unitPrice, 10);
     if (!Number.isFinite(q)) q = 0;
     if (!Number.isFinite(p)) p = 0;
@@ -23,8 +76,9 @@
 
   function normalizeItemPayload(raw) {
     raw = raw || {};
-    var q = parseFloat(raw.qty);
-    if (!Number.isFinite(q)) q = 1.0;
+    var parsedQty = parseQtyInput(raw.qty);
+    var q = parsedQty.ok ? parsedQty.value : parseFloat(raw.qty);
+    if (!Number.isFinite(q) || q <= 0) q = 1.0;
     var p = parseInt(raw.unit_price, 10);
     if (!Number.isFinite(p)) p = 0;
     var a = parseInt(raw.amount, 10);
@@ -301,12 +355,13 @@
     row1.appendChild(delBtn);
 
     var row2 = el("div", "sc-item-row2");
-    row2.appendChild(el("span", "sc-item-lbl", "수량"));
+    var qtyLbl = Number(cat) === 1 ? "수량(계상비율)" : "수량";
+    row2.appendChild(el("span", "sc-item-lbl", qtyLbl));
     var qtyInp = el("input", "sc-input sc-num sc-item-qty");
-    qtyInp.type = "number";
-    qtyInp.step = "any";
-    qtyInp.value = String(it.qty !== undefined && it.qty !== null ? it.qty : 1);
-    qtyInp.title = "수량";
+    qtyInp.type = "text";
+    qtyInp.inputMode = "decimal";
+    qtyInp.value = formatQtyFraction(it.qty !== undefined && it.qty !== null ? it.qty : 1);
+    qtyInp.title = "1/2처럼 분수로 입력할 수 있습니다";
 
     row2.appendChild(qtyInp);
     row2.appendChild(el("span", "sc-item-lbl", "단가"));
@@ -325,8 +380,10 @@
     amtInp.title = "금액";
 
     row2.appendChild(amtInp);
+    var qtyErr = el("div", "sc-item-qty-err sc-modal-err hidden", "");
     card.appendChild(row1);
     card.appendChild(row2);
+    card.appendChild(qtyErr);
     return card;
   }
 
@@ -427,10 +484,24 @@
       var itemId = Number(card.getAttribute("data-item-id"));
       if (!monthId || !itemId) return;
 
+      var qtyEl = card.querySelector(".sc-item-qty");
+      var errEl = card.querySelector(".sc-item-qty-err");
+      var parsedQty = parseQtyInput(qtyEl ? qtyEl.value : "1");
+      if (!parsedQty.ok) {
+        if (errEl) {
+          errEl.textContent = parsedQty.error;
+          errEl.classList.remove("hidden");
+        }
+        return;
+      }
+      if (errEl) {
+        errEl.textContent = "";
+        errEl.classList.add("hidden");
+      }
+
       if (e.target.classList.contains("sc-item-qty") || e.target.classList.contains("sc-item-price")) {
-        var qty = card.querySelector(".sc-item-qty").value;
         var price = card.querySelector(".sc-item-price").value;
-        card.querySelector(".sc-item-amount").value = String(calcItemAmount(qty, price));
+        card.querySelector(".sc-item-amount").value = String(calcItemAmount(parsedQty.value, price));
       }
       updateBadgesFromDom();
 
@@ -442,6 +513,13 @@
       if (isReloading || !ctx) return;
       var card = e.target.closest && e.target.closest(".sc-item-card");
       if (!card) return;
+
+      if (e.target.classList && e.target.classList.contains("sc-item-qty")) {
+        var pQty = parseQtyInput(e.target.value);
+        if (pQty.ok) {
+          e.target.value = formatQtyFraction(pQty.value);
+        }
+      }
 
       var nextEl = e.relatedTarget || (document.activeElement !== document.body ? document.activeElement : null);
       if (nextEl && card.contains(nextEl)) return;
@@ -490,6 +568,8 @@
     render: render,
     flush: flush,
     cancelAll: cancelAll,
+    parseQtyInput: parseQtyInput,
+    formatQtyFraction: formatQtyFraction,
     calcItemAmount: calcItemAmount,
     normalizeItemPayload: normalizeItemPayload,
     buildNewItemDefaults: buildNewItemDefaults,

@@ -37,6 +37,20 @@ function runTests() {
   assert.strictEqual(grouped.totalAmount, 140000);
 
   console.log("sc_items.test.js: all tests passed");
+  // DR-135: 분수 파서 및 표시 변환 왕복 검증
+  assert.deepStrictEqual(scItems.parseQtyInput("1/2"), { ok: true, value: 0.5 });
+  assert.deepStrictEqual(scItems.parseQtyInput("1 1/2"), { ok: true, value: 1.5 });
+  assert.deepStrictEqual(scItems.parseQtyInput("0.5"), { ok: true, value: 0.5 });
+  assert.strictEqual(scItems.parseQtyInput("abc").ok, false);
+  assert.strictEqual(scItems.parseQtyInput("1/0").ok, false);
+  assert.strictEqual(scItems.parseQtyInput("0").ok, false);
+
+  assert.strictEqual(scItems.formatQtyFraction(0.5), "1/2");
+  assert.strictEqual(scItems.formatQtyFraction(1.5), "1 1/2");
+  assert.strictEqual(scItems.formatQtyFraction(1 / 3), "1/3");
+  assert.strictEqual(scItems.formatQtyFraction(2), "2");
+  assert.strictEqual(scItems.formatQtyFraction(0.37), "0.37");
+  assert.strictEqual(scItems.calcItemAmount("1/2", 3000000), 1500000);
 }
 
 runTests();

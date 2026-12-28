@@ -420,7 +420,7 @@
     }
 
     var feOut = {};
-    ["edu", "risk", "batch", "assistant", "periodic_ai"].forEach(function (fk) {
+    ["edu", "risk", "batch", "assistant", "periodic_ai", "vision"].forEach(function (fk) {
       var selFe = el("set-fe-" + fk);
       if (selFe && selFe.value) {
         feOut[fk] = selFe.value;
@@ -567,6 +567,7 @@
         }
       }
     }
+    renderPresetsSection();
     renderFeatureEnginesSection();
     updateAiCardHighlight();
   }
@@ -689,17 +690,153 @@
   ];
   var VISION_CAPABLE_ENGINES = ["gemini", "openrouter", "opencode", "lmstudio", "openai_compat"];
   var KEY_NEEDED_ENGINES = ["opencode", "deepseek", "gemini", "openrouter"];
+  var AI_FEATURE_LIST = ["edu", "risk", "batch", "assistant", "periodic_ai", "vision"];
+  var editingPresetId = "";
+  var presetLoadedModels = [];
+
+  function generatePresetId() {
+    return "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
+  }
+
+  function renderPresetModelPickerList() {
+    var listEl = el("preset-model-picker-list");
+    var searchEl = el("preset-model-picker-search");
+    if (!listEl) return;
+    listEl.textContent = "";
+    var q = searchEl ? String(searchEl.value || "").trim().toLowerCase() : "";
+    var list = q
+      ? presetLoadedModels.filter(function (m) { return String(m).toLowerCase().indexOf(q) !== -1; })
+      : presetLoadedModels.slice();
+    var curModel = el("preset-edit-model") ? el("preset-edit-model").value.trim() : "";
+    if (list.length === 0) {
+      var empty = document.createElement("div");
+      empty.className = "ai-model-picker-empty";
+      empty.textContent = presetLoadedModels.length > 0 ? "검색 조건에 맞는 모델이 없습니다." : "표시할 모델이 없습니다.";
+      listEl.appendChild(empty);
+      return;
+    }
+    var frag = document.createDocumentFragment();
+    list.forEach(function (m) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ai-model-picker-item" + (curModel === m ? " active" : "");
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", curModel === m ? "true" : "false");
+      btn.textContent = m;
+      btn.addEventListener("click", function () {
+        if (el("preset-edit-model")) el("preset-edit-model").value = m;
+        var panel = el("preset-model-picker-panel");
+        if (panel) panel.classList.add("hidden");
+      });
+      frag.appendChild(btn);
+    });
+    listEl.appendChild(frag);
+  }
+
+  function openPresetEditor(preset) {
+    var box = el("ai-preset-editor");
+    if (!box) return;
+    editingPresetId = preset ? preset.id : "";
+    if (el("preset-edit-name")) el("preset-edit-name").value = preset ? (preset.name || "") : "";
+    if (el("preset-edit-engine")) {
+      el("preset-edit-engine").value = preset ? (preset.engine || "openrouter") : ((workingAi && workingAi.engine) || "openrouter");
+    }
+    if (el("preset-edit-model")) el("preset-edit-model").value = preset ? (preset.model || "") : "";
+    presetLoadedModels = [];
+    if (el("preset-model-picker-panel")) el("preset-model-picker-panel").classList.add("hidden");
+    if (el("preset-model-picker-search")) el("preset-model-picker-search").value = "";
+    box.classList.remove("hidden");
+  }
+
+  function closePresetEditor() {
+    editingPresetId = "";
+    var box = el("ai-preset-editor");
+    if (box) box.classList.add("hidden");
+    if (el("preset-model-picker-panel")) el("preset-model-picker-panel").classList.add("hidden");
+  }
+
+  function renderPresetsSection() {
+    var listEl = el("ai-preset-list");
+    if (!listEl || !workingAi) return;
+    listEl.textContent = "";
+    var presets = Array.isArray(workingAi.presets) ? workingAi.presets : [];
+    if (presets.length === 0) {
+      var empty = document.createElement("div");
+      empty.className = "muted";
+      empty.style.fontSize = "12px";
+      empty.textContent = "등록된 프리셋이 없습니다. '현재 설정을 프리셋으로 저장' 또는 '+ 새 프리셋'으로 추가하세요.";
+      listEl.appendChild(empty);
+      return;
+    }
+    var frag = document.createDocumentFragment();
+    presets.forEach(function (p) {
+      var row = document.createElement("div");
+      row.className = "ai-preset-row";
+
+      var info = document.createElement("div");
+      info.className = "ai-preset-info";
+      var strong = document.createElement("strong");
+      strong.textContent = p.name;
+      var meta = document.createElement("span");
+      meta.className = "muted";
+      meta.textContent = " · " + p.engine + " / " + (p.model || "(기본 모델)");
+      info.appendChild(strong);
+      info.appendChild(meta);
+
+      var acts = document.createElement("div");
+      acts.className = "toolbar-group";
+
+      var btnEdit = document.createElement("button");
+      btnEdit.type = "button";
+      btnEdit.className = "btn-secondary";
+      btnEdit.textContent = "수정";
+      btnEdit.addEventListener("click", function () {
+        openPresetEditor(p);
+      });
+
+      var btnDel = document.createElement("button");
+      btnDel.type = "button";
+      btnDel.className = "btn-danger";
+      btnDel.textContent = "삭제";
+      btnDel.addEventListener("click", function () {
+        if (!workingAi) return;
+        workingAi.presets = (workingAi.presets || []).filter(function (it) { return it.id !== p.id; });
+        var fe = workingAi.featureEngines || {};
+        var resetCount = 0;
+        Object.keys(fe).forEach(function (fk) {
+          if (fe[fk] === "preset:" + p.id) {
+            delete fe[fk];
+            resetCount++;
+          }
+        });
+        if (editingPresetId === p.id) closePresetEditor();
+        renderPresetsSection();
+        renderFeatureEnginesSection();
+        var msg = "'" + p.name + "' 프리셋을 삭제했습니다." + (resetCount > 0 ? " 연결된 " + resetCount + "개 기능은 기본 엔진 사용으로 복귀되었습니다." : "");
+        if (boundShowToast) boundShowToast(msg, false);
+      });
+
+      acts.appendChild(btnEdit);
+      acts.appendChild(btnDel);
+      row.appendChild(info);
+      row.appendChild(acts);
+      frag.appendChild(row);
+    });
+    listEl.appendChild(frag);
+  }
 
   function renderFeatureEnginesSection() {
     if (!workingAi) return;
     var baseEngine = workingAi.engine || "hermes";
     var fe = workingAi.featureEngines || {};
+    var presets = Array.isArray(workingAi.presets) ? workingAi.presets : [];
 
-    ["edu", "risk", "batch", "assistant", "periodic_ai"].forEach(function (fk) {
+    AI_FEATURE_LIST.forEach(function (fk) {
       var sel = el("set-fe-" + fk);
       var hint = el("set-fe-hint-" + fk);
       if (!sel) return;
       var curVal = typeof fe[fk] === "string" ? fe[fk] : "";
+      var isVisionFeature = (fk === "periodic_ai" || fk === "vision");
 
       while (sel.firstChild) sel.removeChild(sel.firstChild);
       var defOpt = document.createElement("option");
@@ -707,25 +844,60 @@
       defOpt.textContent = "기본 엔진 사용 (현재: " + baseEngine + ")";
       sel.appendChild(defOpt);
 
+      var visiblePresets = presets.filter(function (p) {
+        if (isVisionFeature && VISION_CAPABLE_ENGINES.indexOf(p.engine) === -1 && curVal !== "preset:" + p.id) {
+          return false;
+        }
+        return true;
+      });
+      if (visiblePresets.length > 0) {
+        var grpPreset = document.createElement("optgroup");
+        grpPreset.label = "모델 프리셋";
+        visiblePresets.forEach(function (p) {
+          var opt = document.createElement("option");
+          opt.value = "preset:" + p.id;
+          opt.textContent = p.name + " (" + p.engine + " / " + (p.model || "기본") + ")";
+          grpPreset.appendChild(opt);
+        });
+        sel.appendChild(grpPreset);
+      }
+
+      var grpEng = document.createElement("optgroup");
+      grpEng.label = "엔진 직접 지정";
       FEATURE_ENGINE_LABELS.forEach(function (pair) {
-        if (fk === "periodic_ai" && VISION_CAPABLE_ENGINES.indexOf(pair[0]) === -1 && pair[0] !== curVal) {
+        if (isVisionFeature && VISION_CAPABLE_ENGINES.indexOf(pair[0]) === -1 && pair[0] !== curVal) {
           return;
         }
         var opt = document.createElement("option");
         opt.value = pair[0];
         opt.textContent = pair[1];
-        sel.appendChild(opt);
+        grpEng.appendChild(opt);
       });
+      sel.appendChild(grpEng);
+
+      // 삭제된 프리셋이 남아있으면 기본 엔진으로 폴백
+      var hasOption = curVal === "" || Array.prototype.some.call(sel.options, function (o) { return o.value === curVal; });
+      if (!hasOption) {
+        curVal = "";
+        delete fe[fk];
+      }
       sel.value = curVal;
 
       if (hint) {
-        var eff = curVal || baseEngine;
+        var effEngine = baseEngine;
+        if (curVal.indexOf("preset:") === 0) {
+          var pid = curVal.slice(7);
+          var matched = presets.filter(function (p) { return p.id === pid; })[0];
+          if (matched) effEngine = matched.engine;
+        } else if (curVal) {
+          effEngine = curVal;
+        }
         var msgs = [];
-        if (fk === "periodic_ai" && VISION_CAPABLE_ENGINES.indexOf(eff) === -1) {
+        if (isVisionFeature && VISION_CAPABLE_ENGINES.indexOf(effEngine) === -1) {
           msgs.push("이미지 인식을 지원하지 않는 엔진입니다.");
         }
-        if (curVal && KEY_NEEDED_ENGINES.indexOf(eff) !== -1 && !workingMaskedSecrets[eff]) {
-          msgs.push("해당 엔진의 API 키/모델을 위에서 설정하세요.");
+        if (curVal && KEY_NEEDED_ENGINES.indexOf(effEngine) !== -1 && !workingMaskedSecrets[effEngine]) {
+          msgs.push("해당 엔진(" + effEngine + ")의 API 키를 위에서 등록하세요.");
         }
         hint.textContent = msgs.join(" ");
       }
@@ -1262,6 +1434,52 @@
       });
     }
 
+    var btnShrinkPhotos = el("btn-shrink-photos");
+    var shrinkStatus = el("shrink-photos-status");
+    if (btnShrinkPhotos) {
+      btnShrinkPhotos.addEventListener("click", async function () {
+        var invoke = root.__TAURI__ && root.__TAURI__.core && root.__TAURI__.core.invoke;
+        if (!invoke) return;
+        btnShrinkPhotos.disabled = true;
+        if (shrinkStatus) shrinkStatus.textContent = "대상 사진 용량 계산 중...";
+        try {
+          var prev = await invoke("periodic_photos_shrink_preview");
+          var targetCount = Number((prev && prev.target_count) || 0);
+          var totalBytes = Number((prev && prev.total_bytes) || 0);
+          var targetBytes = Number((prev && prev.target_bytes) || 0);
+          var estSaved = Number((prev && prev.estimated_saved_bytes) || 0);
+          var fmtMb = function (b) { return (b / (1024 * 1024)).toFixed(1) + "MB"; };
+          if (targetCount === 0) {
+            if (shrinkStatus) shrinkStatus.textContent = "축소 대상(2400px 초과) 사진이 없습니다. (전체 " + fmtMb(totalBytes) + ")";
+            return;
+          }
+          var msg = "현재 저장된 주기별 사진 전체: " + fmtMb(totalBytes) +
+            "\n축소 대상(긴 변 2400px 초과): " + targetCount + "장 (" + fmtMb(targetBytes) + ")" +
+            "\n예상 절감량: 약 " + fmtMb(estSaved) +
+            "\n\n주의: 축소 후 원본 해상도는 되돌릴 수 없습니다. 실행 전 백업을 권장합니다.\n계속하시겠습니까?";
+          if (!root.confirm(msg)) {
+            if (shrinkStatus) shrinkStatus.textContent = "취소됨";
+            return;
+          }
+          if (shrinkStatus) shrinkStatus.textContent = targetCount + "장 축소 진행 중...";
+          var res = await invoke("periodic_photos_shrink_apply");
+          var shrunk = Number((res && res.shrunk) || 0);
+          var saved = Number((res && res.saved_bytes) || 0);
+          var fails = Array.isArray(res && res.failures) ? res.failures : [];
+          var summary = shrunk + "장 축소 완료 (절감: " + fmtMb(saved) + ")";
+          if (fails.length > 0) summary += " / 실패 " + fails.length + "건";
+          if (shrinkStatus) shrinkStatus.textContent = summary;
+          if (opts.showToast) opts.showToast(summary, fails.length > 0);
+        } catch (err) {
+          var errTxt = "사진 용량 줄이기 실패: " + String(err);
+          if (shrinkStatus) shrinkStatus.textContent = errTxt;
+          if (opts.showToast) opts.showToast(errTxt, true);
+        } finally {
+          btnShrinkPhotos.disabled = false;
+        }
+      });
+    }
+
     var btnAddProc = el("btn-add-process");
     if (btnAddProc) {
       btnAddProc.addEventListener("click", function () {
@@ -1304,7 +1522,7 @@
       });
     }
 
-    ["edu", "risk", "batch", "assistant", "periodic_ai"].forEach(function (fk) {
+    AI_FEATURE_LIST.forEach(function (fk) {
       var feSel = el("set-fe-" + fk);
       if (!feSel) return;
       feSel.addEventListener("change", function () {
@@ -1315,6 +1533,133 @@
         renderFeatureEnginesSection();
       });
     });
+
+    var btnPresetSaveCurrent = el("btn-preset-save-current");
+    if (btnPresetSaveCurrent) {
+      btnPresetSaveCurrent.addEventListener("click", function () {
+        if (!workingAi) return;
+        flushCurrentAiFields();
+        var list = Array.isArray(workingAi.presets) ? workingAi.presets : (workingAi.presets = []);
+        if (list.length >= 30) {
+          opts.showToast("프리셋은 최대 30개까지 등록할 수 있습니다.", true);
+          return;
+        }
+        var eng = workingAi.engine || "hermes";
+        var ep = (workingAi.endpoints && workingAi.endpoints[eng]) || {};
+        var model = ep.model || "";
+        var name = (model ? (eng + " - " + model) : eng).slice(0, 40);
+        var entry = { id: generatePresetId(), name: name, engine: eng, model: model };
+        if (ep.baseUrl) entry.baseUrl = ep.baseUrl;
+        list.push(entry);
+        renderPresetsSection();
+        renderFeatureEnginesSection();
+        opts.showToast("현재 설정이 프리셋('" + name + "')으로 추가되었습니다. '설정 저장'을 눌러 확정하세요.", false);
+      });
+    }
+
+    var btnPresetAdd = el("btn-preset-add");
+    if (btnPresetAdd) {
+      btnPresetAdd.addEventListener("click", function () {
+        openPresetEditor(null);
+      });
+    }
+
+    var btnPresetCancel = el("btn-preset-cancel");
+    if (btnPresetCancel) {
+      btnPresetCancel.addEventListener("click", function () {
+        closePresetEditor();
+      });
+    }
+
+    var btnPresetSave = el("btn-preset-save");
+    if (btnPresetSave) {
+      btnPresetSave.addEventListener("click", function () {
+        if (!workingAi) return;
+        var name = el("preset-edit-name") ? el("preset-edit-name").value.trim().slice(0, 40) : "";
+        var engine = el("preset-edit-engine") ? el("preset-edit-engine").value.trim() : "";
+        var model = el("preset-edit-model") ? el("preset-edit-model").value.trim().slice(0, 200) : "";
+        if (!name) {
+          opts.showToast("프리셋 이름을 입력하세요.", true);
+          return;
+        }
+        var list = Array.isArray(workingAi.presets) ? workingAi.presets : (workingAi.presets = []);
+        var ep = (workingAi.endpoints && workingAi.endpoints[engine]) || {};
+        if (editingPresetId) {
+          for (var i = 0; i < list.length; i++) {
+            if (list[i].id === editingPresetId) {
+              list[i].name = name;
+              list[i].engine = engine;
+              list[i].model = model;
+              if (ep.baseUrl) list[i].baseUrl = ep.baseUrl;
+              break;
+            }
+          }
+        } else {
+          if (list.length >= 30) {
+            opts.showToast("프리셋은 최대 30개까지 등록할 수 있습니다.", true);
+            return;
+          }
+          var entry = { id: generatePresetId(), name: name, engine: engine, model: model };
+          if (ep.baseUrl) entry.baseUrl = ep.baseUrl;
+          list.push(entry);
+        }
+        closePresetEditor();
+        renderPresetsSection();
+        renderFeatureEnginesSection();
+        opts.showToast("프리셋이 반영되었습니다. '설정 저장'을 눌러 확정하세요.", false);
+      });
+    }
+
+    var presetSearch = el("preset-model-picker-search");
+    if (presetSearch) {
+      presetSearch.addEventListener("input", renderPresetModelPickerList);
+    }
+    var btnClosePresetPicker = el("btn-close-preset-picker");
+    if (btnClosePresetPicker) {
+      btnClosePresetPicker.addEventListener("click", function () {
+        var p = el("preset-model-picker-panel");
+        if (p) p.classList.add("hidden");
+      });
+    }
+    var btnPresetFetch = el("btn-preset-fetch-models");
+    if (btnPresetFetch) {
+      btnPresetFetch.addEventListener("click", async function () {
+        if (!opts.invoke || !workingAi) return;
+        var engine = el("preset-edit-engine") ? el("preset-edit-engine").value.trim() : "";
+        var ep = (workingAi.endpoints && workingAi.endpoints[engine]) || {};
+        var panel = el("preset-model-picker-panel");
+        var statusEl = el("preset-model-picker-status");
+        btnPresetFetch.disabled = true;
+        try {
+          var list = await opts.invoke("ai_list_models", {
+            engine: engine,
+            options: { baseUrl: ep.baseUrl || "", endpoint: ep.baseUrl || "" }
+          });
+          presetLoadedModels = Array.isArray(list) ? list.filter(function (m) { return typeof m === "string" && m.trim(); }) : [];
+          if (panel) panel.classList.remove("hidden");
+          if (statusEl) {
+            if (presetLoadedModels.length === 0) {
+              statusEl.textContent = "불러온 모델이 없습니다 (0개 응답). 모델명을 직접 입력하세요.";
+              statusEl.classList.add("is-error");
+            } else {
+              statusEl.textContent = presetLoadedModels.length + "개 모델 불러옴";
+              statusEl.classList.remove("is-error");
+            }
+          }
+          renderPresetModelPickerList();
+        } catch (err) {
+          presetLoadedModels = [];
+          if (panel) panel.classList.remove("hidden");
+          if (statusEl) {
+            statusEl.textContent = "모델 목록 불러오기 실패: " + String((err && err.message) || err);
+            statusEl.classList.add("is-error");
+          }
+          renderPresetModelPickerList();
+        } finally {
+          btnPresetFetch.disabled = false;
+        }
+      });
+    }
 
     var btnSaveKey = el("btn-save-ai-key");
     if (btnSaveKey) {

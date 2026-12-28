@@ -211,9 +211,64 @@
 
               <p id="ai-test-result" class="status-msg" aria-live="polite"></p>
 
+              <div id="ai-presets-box" class="ai-presets-box">
+                <div class="card-head-row" style="margin-bottom: 6px;">
+                  <div>
+                    <strong>모델 프리셋 (이름 · 엔진 · 모델)</strong>
+                    <span class="muted" style="font-size: 11.5px; margin-left: 6px;">API 키는 엔진당 1개를 공유합니다.</span>
+                  </div>
+                  <div class="toolbar-group">
+                    <button id="btn-preset-save-current" type="button" class="btn-secondary">현재 설정을 프리셋으로 저장</button>
+                    <button id="btn-preset-add" type="button" class="btn-secondary">+ 새 프리셋</button>
+                  </div>
+                </div>
+                <div id="ai-preset-list" class="ai-preset-list"></div>
+                <div id="ai-preset-editor" class="ai-preset-editor hidden">
+                  <div class="form-grid">
+                    <label class="field">
+                      <span>프리셋 이름</span>
+                      <input id="preset-edit-name" type="text" maxlength="40" placeholder="예: 위험성평가용 (무료)">
+                    </label>
+                    <label class="field">
+                      <span>엔진</span>
+                      <select id="preset-edit-engine">
+                        <option value="hermes">Hermes (로컬)</option>
+                        <option value="lmstudio">LM Studio (로컬)</option>
+                        <option value="opencode">OpenCode</option>
+                        <option value="deepseek">DeepSeek</option>
+                        <option value="gemini">Gemini</option>
+                        <option value="openrouter">OpenRouter</option>
+                        <option value="ollama">Ollama (로컬)</option>
+                        <option value="claude_cli">Claude Code CLI</option>
+                        <option value="claude_mcp">Claude MCP</option>
+                      </select>
+                    </label>
+                    <div class="field" style="grid-column: 1 / -1;">
+                      <span>모델명</span>
+                      <div class="dir-row">
+                        <input id="preset-edit-model" type="text" maxlength="200" placeholder="모델 ID 직접 입력 또는 불러오기" style="flex:1;">
+                        <button id="btn-preset-fetch-models" type="button" class="btn-secondary">목록 불러오기</button>
+                      </div>
+                      <div id="preset-model-picker-panel" class="ai-model-picker-panel hidden">
+                        <div class="ai-model-picker-head">
+                          <span id="preset-model-picker-status" class="ai-model-picker-status"></span>
+                          <button id="btn-close-preset-picker" type="button" class="btn-secondary ai-model-picker-close">닫기</button>
+                        </div>
+                        <input id="preset-model-picker-search" type="text" class="ai-model-picker-search" placeholder="모델 이름 검색…">
+                        <div id="preset-model-picker-list" class="ai-model-picker-list" role="listbox" aria-label="프리셋 모델 목록"></div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="toolbar-group" style="margin-top: 8px; justify-content: flex-end;">
+                    <button id="btn-preset-save" type="button" class="btn-primary">프리셋 저장</button>
+                    <button id="btn-preset-cancel" type="button" class="btn-secondary">취소</button>
+                  </div>
+                </div>
+              </div>
+
               <details id="set-feature-engines-box" class="ai-feature-engines-box">
-                <summary>기능별 AI 엔진 지정 (선택 — 비우면 위 기본 엔진 사용)</summary>
-                <p class="muted" style="margin:6px 0 8px;">특정 기능만 다른 엔진을 쓰고 싶을 때 선택하세요. 모델과 API 키는 위 엔진별 설정을 공용으로 사용합니다.</p>
+                <summary>기능별 AI 엔진 / 프리셋 지정 (선택 — 비우면 위 기본 엔진 사용)</summary>
+                <p class="muted" style="margin:6px 0 8px;">특정 기능마다 모델 프리셋 또는 엔진을 지정할 수 있습니다. API 키는 위 엔진별 설정을 공용으로 사용합니다.</p>
                 <div class="ai-fe-grid">
                   <label class="field">
                     <span>교육내용 생성 (①)</span>
@@ -236,9 +291,14 @@
                     <small id="set-fe-hint-assistant" class="muted ai-fe-hint"></small>
                   </label>
                   <label class="field">
-                    <span>주기별 서류 AI 인식 (이미지)</span>
+                    <span>주기별 서류 AI 인식 (텍스트/분류)</span>
                     <select id="set-fe-periodic_ai" data-fe-key="periodic_ai"></select>
                     <small id="set-fe-hint-periodic_ai" class="muted ai-fe-hint"></small>
+                  </label>
+                  <label class="field">
+                    <span>이미지 인식 (사진 분석)</span>
+                    <select id="set-fe-vision" data-fe-key="vision"></select>
+                    <small id="set-fe-hint-vision" class="muted ai-fe-hint"></small>
                   </label>
                 </div>
               </details>
@@ -258,6 +318,13 @@
                   <button id="btn-pick-backup-dir" type="button" class="btn-secondary">선택</button>
                   <button id="btn-clear-backup-dir" type="button" class="btn-secondary">비우기</button>
                   <button id="btn-run-backup-now" type="button" class="btn-secondary">백업 지금 실행</button>
+                </div>
+              </div>
+              <div class="backup-box" style="margin-top: 10px;">
+                <div class="backup-label">주기별 서류 사진 용량 정리 (긴 변 2400px 초과 이미지 축소)</div>
+                <div class="dir-row">
+                  <button id="btn-shrink-photos" type="button" class="btn-secondary">사진 용량 줄이기</button>
+                  <span id="shrink-photos-status" class="muted"></span>
                 </div>
               </div>
             </div>
